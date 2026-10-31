@@ -114,7 +114,25 @@ A long run belongs in a queued job, since each turn is an API call. A retried jo
 
 The runner works over a [message thread](./threads.md), so each request after the first sends only its new messages; pass `thread: false` to send the whole history every time.
 
-In tests, queue the replies on `Anthropic::fake()` and check the tool results each turn sent:
+With `stream: true` each turn comes as the package's own stream, read inside the loop: once the loop body is done with a turn, the runner reads the rest and moves on. So a turn can't be handed to `toEventStream()` or the other browser responses, which read their stream after the controller returns. To stream a whole run to the browser, read every turn inside one response:
+
+```php
+return response()->eventStream(function () use ($request) {
+    $runner = Anthropic::messages()->toolRunner([
+        'model' => 'claude-sonnet-5-5',
+        'max_tokens' => 1024,
+        'messages' => [['role' => 'user', 'content' => $request->input('question')]],
+    ], [GetWeather::class], stream: true);
+
+    foreach ($runner as $stream) {
+        yield from $stream->text();
+    }
+});
+```
+
+`runToolsEagerly: true` starts each tool call as soon as Claude moves on from it while the reply streams, so a reply with several calls runs the earlier ones before it ends. `->withTracing()` adds OpenTelemetry spans for the run and each tool call (it needs `open-telemetry/api`, as `OpenTelemetryMiddleware` does).
+
+In tests, queue the replies on `Anthropic::fake()` (each as `CreateStreamedResponse::fake($reply)` for a streamed run) and check the tool results each turn sent:
 
 ```php
 use Anthropic\Laravel\Facades\Anthropic;

@@ -3,12 +3,15 @@
 declare(strict_types=1);
 
 use Anthropic\Contracts\ToolContract;
+use Anthropic\Exceptions\InvalidArgumentException as ClientInvalidArgumentException;
 use Anthropic\Exceptions\ToolError;
 use Anthropic\Laravel\Events\ToolCalled;
 use Anthropic\Laravel\Facades\Anthropic;
+use Anthropic\Laravel\Responses\StreamResponse;
 use Anthropic\Resources\Messages;
 use Anthropic\Responses\Messages\CreateResponse;
 use Anthropic\Responses\Messages\CreateResponseContent;
+use Anthropic\Responses\Messages\CreateStreamedResponse;
 use Anthropic\Schema\Attributes\Description;
 use Anthropic\Testing\Blocks;
 use Illuminate\Support\Facades\Event;
@@ -158,4 +161,52 @@ test('a ToolContract class the container resolves to something else is refused',
 
     expect(fn () => Anthropic::messages()->toolRunner(runnerParameters(), [RunnerScreenshotToolset::class]))
         ->toThrow(InvalidArgumentException::class, 'The container resolved the tool [RunnerScreenshotToolset] to stdClass, not a ToolContract.');
+});
+
+test('a streamed run yields the package\'s own streams, threaded or not, and runs a call early only when asked', function (bool $thread, bool $eager) {
+    Event::fake([ToolCalled::class]);
+
+    // the tool runner page's example, its replies composed in the default fake's envelope
+    $fake = Anthropic::fake([
+        CreateStreamedResponse::fake(CreateResponse::fake(['id' => 'msg_011CgZT9wyRuVTS1vFiVBniU', 'stop_reason' => 'tool_use', 'content' => [
+            Blocks::toolUse('runner_weather_tool', ['location' => 'Paris'], 'toolu_01A09q90qw90lq917835lq9'),
+            Blocks::toolUse('calculate_sum', ['a' => 15, 'b' => 27], 'toolu_01T1x1fJ34qAmk2tNTrN7Up6'),
+        ]])),
+        CreateStreamedResponse::fake(CreateResponse::fake(['id' => 'msg_011CgZT9zeQfqX2AGTJXoTEF', 'content' => [Blocks::text('It is 20°C and sunny in Paris.')]])),
+    ]);
+    $streams = [];
+    $calledBeforeTheSecondInput = null;
+
+    $runner = Anthropic::messages()->toolRunner(runnerParameters(), [
+        RunnerWeatherTool::class,
+        Anthropic::tool(fn (float $a, float $b): string => (string) ($a + $b), name: 'calculate_sum'),
+    ], thread: $thread, stream: true, runToolsEagerly: $eager);
+
+    foreach ($runner as $stream) {
+        $streams[] = $stream;
+
+        foreach ($stream as $event) {
+            if ($event->type === 'content_block_delta' && $event->index === 1) {
+                $calledBeforeTheSecondInput = Event::dispatched(ToolCalled::class)->count();
+            }
+        }
+    }
+
+    expect($streams)->toHaveCount(2)
+        ->each->toBeInstanceOf(StreamResponse::class)
+        ->and($calledBeforeTheSecondInput)->toBe($eager ? 1 : 0)
+        ->and($streams[1]->finalText())->toBe('It is 20°C and sunny in Paris.')
+        ->and($fake->sent(Messages::class)[1]->args()[0]['messages'])->toContain(['role' => 'user', 'content' => [
+            ['type' => 'tool_result', 'tool_use_id' => 'toolu_01A09q90qw90lq917835lq9', 'content' => '{"temperature":"20°C","condition":"Sunny"}'],
+            ['type' => 'tool_result', 'tool_use_id' => 'toolu_01T1x1fJ34qAmk2tNTrN7Up6', 'content' => '42'],
+        ]]);
+
+    Event::assertDispatchedTimes(ToolCalled::class, 2);
+})->with(['threaded' => true, 'unthreaded' => false])->with(['eager' => true, 'not eager' => false]);
+
+test('runToolsEagerly without stream is refused', function () {
+    Anthropic::fake();
+
+    expect(fn () => Anthropic::messages()->toolRunner(runnerParameters(), runToolsEagerly: true))
+        ->toThrow(ClientInvalidArgumentException::class, 'runToolsEagerly needs stream: true');
 });

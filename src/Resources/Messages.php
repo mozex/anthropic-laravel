@@ -6,6 +6,7 @@ namespace Anthropic\Laravel\Resources;
 
 use Anthropic\Contracts\Resources\MessagesContract;
 use Anthropic\Contracts\ToolContract;
+use Anthropic\Exceptions\InvalidArgumentException as ClientInvalidArgumentException;
 use Anthropic\Exceptions\StructuredOutputException;
 use Anthropic\Laravel\AnthropicManager;
 use Anthropic\Laravel\Events\ToolCalled;
@@ -15,6 +16,7 @@ use Anthropic\Laravel\Threads\MessageThread;
 use Anthropic\Responses\Messages\CountTokensResponse;
 use Anthropic\Responses\Messages\CreateResponse;
 use Anthropic\Threads\MessageThread as ClientMessageThread;
+use Anthropic\Tools\StreamingToolRunner;
 use Anthropic\Tools\ToolRunner;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Debug\ExceptionHandler;
@@ -97,13 +99,20 @@ class Messages implements MessagesContract
      * `Anthropic::tool()` (its definition from the class; a class name's instance from the container), a
      * `ToolContract` class name (a toolset's handler) is built by the container and used as it is, each call
      * dispatches a `ToolCalled` event, and an exception a tool throws is reported, while Claude still gets it as an
-     * `is_error` result.
+     * `is_error` result. With `stream`, each turn is this resource's stream, read inside the loop (the runner reads the
+     * rest once the loop body is done, so a browser response can't wrap a turn).
      *
      * @param  array<string, mixed>  $parameters
      * @param  list<class-string|object|ToolContract|array<array-key, mixed>>  $tools
+     * @param  bool  $runToolsEagerly  with `stream`, start each tool call while the reply streams
+     * @return ($stream is true ? StreamingToolRunner : ToolRunner)
      */
-    public function toolRunner(array $parameters, array $tools = [], ?int $maxIterations = null, ClientMessageThread|bool $thread = true): ToolRunner
+    public function toolRunner(array $parameters, array $tools = [], ?int $maxIterations = null, ClientMessageThread|bool $thread = true, bool $stream = false, bool $runToolsEagerly = false): ToolRunner|StreamingToolRunner
     {
+        if ($runToolsEagerly && ! $stream) {
+            throw new ClientInvalidArgumentException('runToolsEagerly needs stream: true, since a reply that isn\'t streamed arrives whole.');
+        }
+
         $container = Container::getInstance();
         $tools = array_map(fn (string|object|array $tool): ToolContract|array => match (true) {
             $tool instanceof ToolContract, is_array($tool) => $tool,
@@ -111,24 +120,27 @@ class Messages implements MessagesContract
             default => $container->make(AnthropicManager::class)->tool($tool),
         }, $tools);
 
-        return (new ToolRunner($this, $parameters, $tools, $maxIterations, $thread))
-            ->onToolCall(function (array $call, array $result, ?Throwable $error) use ($container): void {
-                if ($error !== null && $container->bound(ExceptionHandler::class)) {
-                    $container->make(ExceptionHandler::class)->report($error);
-                }
+        $runner = $stream
+            ? new StreamingToolRunner($this, $parameters, $tools, $maxIterations, $thread, $runToolsEagerly)
+            : new ToolRunner($this, $parameters, $tools, $maxIterations, $thread);
 
-                if ($container->bound(Dispatcher::class)) {
-                    $container->make(Dispatcher::class)->dispatch(new ToolCalled(
-                        $this->connection,
-                        is_string($call['name'] ?? null) ? $call['name'] : '',
-                        is_string($call['id'] ?? null) ? $call['id'] : '',
-                        is_string($call['toolset_name'] ?? null) ? $call['toolset_name'] : null,
-                        is_array($call['input'] ?? null) ? $call['input'] : [],
-                        $result,
-                        ($result['is_error'] ?? false) === true,
-                    ));
-                }
-            });
+        return $runner->onToolCall(function (array $call, array $result, ?Throwable $error) use ($container): void {
+            if ($error !== null && $container->bound(ExceptionHandler::class)) {
+                $container->make(ExceptionHandler::class)->report($error);
+            }
+
+            if ($container->bound(Dispatcher::class)) {
+                $container->make(Dispatcher::class)->dispatch(new ToolCalled(
+                    $this->connection,
+                    is_string($call['name'] ?? null) ? $call['name'] : '',
+                    is_string($call['id'] ?? null) ? $call['id'] : '',
+                    is_string($call['toolset_name'] ?? null) ? $call['toolset_name'] : null,
+                    is_array($call['input'] ?? null) ? $call['input'] : [],
+                    $result,
+                    ($result['is_error'] ?? false) === true,
+                ));
+            }
+        });
     }
 
     /**
