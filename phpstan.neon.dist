@@ -20,3 +20,7 @@ parameters:
         -
             identifier: trait.unused
             path: src/Conversations/HasClaudeConversations.php
+        # An app's test case uses it, and the package ships none; its tests use it on their own.
+        -
+            identifier: trait.unused
+            path: src/Testing/InteractsWithAnthropicWebhooks.php

@@ -34,7 +34,10 @@ arch('facades')
 
 arch('events')
     ->expect('Anthropic\Laravel\Events')
-    ->toUseNothing();
+    ->toOnlyUse([
+        // WebhookReceived's event
+        'Anthropic\Webhooks\WebhookEvent',
+    ]);
 
 arch('middleware')
     ->expect('Anthropic\Laravel\Middleware')
@@ -68,6 +71,8 @@ arch('service providers')
         'Illuminate\Contracts\Foundation\Application',
         'Illuminate\Foundation\Console\AboutCommand',
         'Illuminate\Queue\Events\Looping',
+        // the anthropicWebhooks route macro
+        'Illuminate\Routing\Route',
         'Illuminate\Routing\Router',
         'Illuminate\Support\ServiceProvider',
         'Anthropic\Laravel',

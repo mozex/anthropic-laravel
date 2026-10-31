@@ -204,6 +204,22 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Webhooks
+    |--------------------------------------------------------------------------
+    |
+    | The whsec_ signing secret you get once, when you create a webhook
+    | endpoint (in the Console, or with the Admin API for an organization
+    | endpoint). Several, comma-separated, verify deliveries to endpoints
+    | of their own. Route::anthropicWebhooks() verifies every delivery with
+    | them before dispatching WebhookReceived.
+    */
+
+    'webhooks' => [
+        'signing_key' => env('ANTHROPIC_WEBHOOK_SIGNING_KEY'),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Extra Headers
     |--------------------------------------------------------------------------
     |

@@ -33,6 +33,7 @@ The Claude companion for Laravel. It puts the [Anthropic API](https://platform.c
   - [Files](https://mozex.dev/docs/anthropic-laravel/v1/usage/files)
   - [Skills](https://mozex.dev/docs/anthropic-laravel/v1/usage/skills)
   - [User Profiles](https://mozex.dev/docs/anthropic-laravel/v1/usage/user-profiles)
+  - [Webhooks](https://mozex.dev/docs/anthropic-laravel/v1/usage/webhooks)
   - [Completions](https://mozex.dev/docs/anthropic-laravel/v1/usage/completions)
   - [Raw Requests](https://mozex.dev/docs/anthropic-laravel/v1/usage/raw-requests)
   - [Usage Ledger](https://mozex.dev/docs/anthropic-laravel/v1/usage/usage-ledger)

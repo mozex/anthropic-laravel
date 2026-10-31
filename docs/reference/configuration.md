@@ -72,6 +72,7 @@ ANTHROPIC_BETA=context-management-2025-06-27,extended-cache-ttl-2025-04-11
 | `ANTHROPIC_CONVERSATIONS_LOCK_SECONDS` | `600` | How long a turn's lock lasts, above the longest turn |
 | `ANTHROPIC_CONVERSATIONS_WAIT_SECONDS` | `10` | How long a turn waits for another one's lock |
 | `ANTHROPIC_CONVERSATIONS_PRUNE_DAYS` | `0` | How long `model:prune` keeps an untouched conversation (0 keeps them all) |
+| `ANTHROPIC_WEBHOOK_SIGNING_KEY` | None | The `whsec_` secret [webhook deliveries](../usage/webhooks.md) are verified with (several, comma-separated, one per endpoint) |
 | `ANTHROPIC_BETA` | None | Comma-separated list of beta feature headers to send on every request |
 | `ANTHROPIC_API_VERSION` | `2023-06-01` | The `anthropic-version` header sent on every request |
 | `ANTHROPIC_BASE_URL` | `https://api.anthropic.com` | A proxy or gateway in front of the API, without `/v1` |
@@ -312,7 +313,7 @@ A few things to know before you set it:
 
 ## Upgrading an older config file
 
-A `config/anthropic.php` published by an earlier release lacks the newer keys (`auth_token`, `workspace_id`, `connect_timeout`, `max_retries`, `middleware`, `fallback_models`, `http` and its `telescope` and `nightwatch` switches, `context`, `ledger`, `conversations`, `headers`, `connections`, `api_version`, `base_url`), and the package doesn't merge its defaults into your file, so their variables do nothing until you add the keys. Copy them from the config block above, or run `php artisan anthropic:install` again: it names the keys your published file is missing and adds the `.env` lines you don't have yet.
+A `config/anthropic.php` published by an earlier release lacks the newer keys (`auth_token`, `workspace_id`, `connect_timeout`, `max_retries`, `middleware`, `fallback_models`, `http` and its `telescope` and `nightwatch` switches, `context`, `ledger`, `conversations`, `webhooks`, `headers`, `connections`, `api_version`, `base_url`), and the package doesn't merge its defaults into your file, so their variables do nothing until you add the keys. Copy them from the config block above, or run `php artisan anthropic:install` again: it names the keys your published file is missing and adds the `.env` lines you don't have yet.
 
 ## Beta features
 
