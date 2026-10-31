@@ -352,6 +352,21 @@ A tool call with no parameters has `input` as an `ArrayObject` in `toArray()`, w
 
 See pitfall #2 above for dispatching on `toolset_name` and answering programmatic calls.
 
+Tool classes (`php artisan make:anthropic-tool GetWeather` writes one in `app/Tools`) are invokable: `__invoke()`'s parameters become the input schema (the same types and `#[Description]`/`#[Constraints]`/`#[ListOf]` attributes as structured output classes), and the class's `#[Description]` the description. `Anthropic::tool(GetWeather::class)` resolves it from the container and returns an `Anthropic\Tools\Tool`:
+
+```php
+$weather = Anthropic::tool(GetWeather::class);   // or Anthropic::tool(fn (string $location) => ..., name: 'get_weather')
+'tools' => [$weather->toArray()],                  // name: get_weather; options: ['strict' => true] sanitizes the schema
+
+foreach ($response->content as $block) {
+    if ($weather->handles($block)) {               // name match, never a toolset member
+        $results[] = $weather->result($block);     // tool_result with the matching tool_use_id
+    }
+}
+```
+
+`result()` checks the input against the schema first (a failure is an `is_error` result listing the errors) and turns a thrown `Anthropic\Exceptions\ToolError` into `is_error: true` with its content. Any other exception propagates, so a secret in its message never reaches Claude.
+
 ## Structured output
 
 `structured()` asks for JSON matching a schema, checks the reply and returns it: the class built, or the checked array.

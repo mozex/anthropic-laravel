@@ -1,0 +1,27 @@
+<?php
+
+namespace {{ namespace }};
+
+use Anthropic\Schema\Attributes\Description;
+
+#[Description('What the tool does, when Claude should use it and when not, and what it returns.')]
+class {{ class }}
+{
+    /**
+     * The tool is resolved from the container, so it can take its dependencies here.
+     */
+    public function __construct()
+    {
+        //
+    }
+
+    /**
+     * Each parameter is a property of the tool's input, described by its #[Description]. Return a string, content
+     * blocks or anything JSON can hold, and throw an Anthropic\Exceptions\ToolError to answer with an error Claude
+     * can act on.
+     */
+    public function __invoke(#[Description('What this input means and how it changes the answer.')] string $query): string
+    {
+        return '';
+    }
+}

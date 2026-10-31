@@ -8,8 +8,12 @@ use Anthropic\Contracts\ClientContract;
 use Anthropic\Laravel\Budgets\Budget;
 use Anthropic\Laravel\Exceptions\ApiKeyIsMissing;
 use Anthropic\Laravel\Ledger\Attribution;
+use Anthropic\Laravel\Schema\Schema;
 use Anthropic\Laravel\Testing\AnthropicFake;
+use Anthropic\Tools\Tool;
+use Closure;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\JsonSchema\Types\Type;
 use Illuminate\Support\MultipleInstanceManager;
 use Illuminate\Support\Traits\Macroable;
 use InvalidArgumentException;
@@ -126,6 +130,49 @@ class AnthropicManager extends MultipleInstanceManager
     public function budget(string $key): Budget
     {
         return new Budget($key);
+    }
+
+    /**
+     * A tool Claude can call: a class name resolved from the container (so its constructor gets its dependencies, and a
+     * test can swap it while the definition stays the class's), an invokable object, or a closure with its name.
+     * `Anthropic::tool(GetWeather::class)->toArray()` goes in the request's `tools`, and `->result($block)` answers its
+     * `tool_use`. An `input_schema` option can be an array or `Type` that `Schema::of()` takes (a schema, property
+     * types, rules), not a class: a tool class's input comes from its `__invoke()`.
+     *
+     * @param  class-string|object  $tool
+     * @param  array<string, mixed>  $options  any other key of the definition, as `Tool::make()` takes them
+     */
+    public function tool(string|object $tool, ?string $name = null, ?string $description = null, array $options = []): Tool
+    {
+        $inputSchema = $options['input_schema'] ?? null;
+
+        if (is_array($inputSchema) || $inputSchema instanceof Type) {
+            $options['input_schema'] = Schema::of($inputSchema);
+        }
+
+        if ($tool instanceof Closure) {
+            if ($name === null) {
+                throw new InvalidArgumentException("A closure tool needs its name: Anthropic::tool(\$closure, name: 'get_weather').");
+            }
+
+            return Tool::make($name, $tool, $description, $options);
+        }
+
+        if (is_object($tool)) {
+            return Tool::fromClass($tool, $name, $description, $options);
+        }
+
+        $instance = $this->app->make($tool);
+
+        // a container binding can resolve a name to anything
+        if (! is_object($instance)) {
+            throw new InvalidArgumentException("The container resolved the tool [{$tool}] to ".get_debug_type($instance).', not an object.');
+        }
+
+        // a binding's alias (`weather.tool`) names no class to read the definition from: the instance's class is it
+        $definition = class_exists($tool) || interface_exists($tool) ? $tool : $instance;
+
+        return Tool::fromClass($definition, $name, $description, $options, $instance);
     }
 
     /**

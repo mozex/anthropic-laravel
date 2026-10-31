@@ -11,6 +11,7 @@ use Anthropic\Laravel\Commands\ChatCommand;
 use Anthropic\Laravel\Commands\CountTokensCommand;
 use Anthropic\Laravel\Commands\DoctorCommand;
 use Anthropic\Laravel\Commands\InstallCommand;
+use Anthropic\Laravel\Commands\MakeToolCommand;
 use Anthropic\Laravel\Commands\ModelsCommand;
 use Anthropic\Laravel\Commands\PingCommand;
 use Anthropic\Laravel\Commands\UsageCommand;
@@ -69,6 +70,7 @@ class ServiceProvider extends BaseServiceProvider implements DeferrableProvider
                 ChatCommand::class,
                 ModelsCommand::class,
                 UsageCommand::class,
+                MakeToolCommand::class,
             ]);
         }
     }

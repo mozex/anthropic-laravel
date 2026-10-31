@@ -175,6 +175,8 @@ $response->content[1]->name;              // 'get_weather'
 $response->content[1]->input['location']; // 'San Francisco'
 ```
 
+Or write the tool as a class (`php artisan make:anthropic-tool GetWeather`), and `Anthropic::tool(GetWeather::class)` gives its definition and answers its calls.
+
 ### Extended Thinking
 
 Let Claude reason through complex problems before answering:

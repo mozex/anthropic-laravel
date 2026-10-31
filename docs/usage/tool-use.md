@@ -37,6 +37,53 @@ $response = Anthropic::messages()->create([
 
 Write detailed descriptions. Claude uses them to decide when to call each tool.
 
+## Tool classes
+
+`php artisan make:anthropic-tool GetWeather` writes an invokable class in `app/Tools`. Its `__invoke()` parameters become the tool's input schema, and `#[Description]` on the class and on each parameter gives Claude its descriptions:
+
+```php
+namespace App\Tools;
+
+use Anthropic\Schema\Attributes\Description;
+use App\Services\WeatherService;
+
+#[Description('Get the current weather in a given location')]
+class GetWeather
+{
+    public function __construct(private WeatherService $weather) {}
+
+    public function __invoke(#[Description('The city and state, e.g. San Francisco, CA')] string $location): string
+    {
+        return $this->weather->current($location);
+    }
+}
+```
+
+`Anthropic::tool()` resolves the class from the container, so the constructor gets its dependencies, and gives back an `Anthropic\Tools\Tool`. Its `toArray()` is the definition, named `get_weather` after the class, and `result()` runs it on a call and returns the `tool_result`:
+
+```php
+$weather = Anthropic::tool(GetWeather::class);
+
+$response = Anthropic::messages()->create([
+    'model' => 'claude-sonnet-5-5',
+    'max_tokens' => 1024,
+    'tools' => [$weather->toArray()],
+    'messages' => [['role' => 'user', 'content' => 'What is the weather in San Francisco?']],
+]);
+
+$results = collect($response->content)
+    ->filter(fn ($block) => $weather->handles($block))
+    ->map(fn ($block) => $weather->result($block))
+    ->values()
+    ->all();
+```
+
+`handles()` matches the tool's name and never a computer or browser toolset member of the same name. The input is checked against the schema before the tool runs, and an input that fails comes back to Claude as an `is_error` result listing what's wrong. Throw `Anthropic\Exceptions\ToolError` to answer with an error Claude can act on; any other exception is thrown as it is, so it reaches your error tracker instead of the model. A closure works too, with its name: `Anthropic::tool(fn (string $location) => ..., name: 'get_weather')`. Pass `options: ['strict' => true]` for strict tool use, and `name:` when two tool classes share a short name (`Billing\LookUpOrder` and `Shipping\LookUpOrder` would both be `look_up_order`).
+
+The definition is read from the class you name, and only the calls go to what the container resolves. So in a test, `$this->mock(GetWeather::class, fn ($mock) => $mock->shouldReceive('__invoke')->andReturn('15 degrees'))` keeps the tool's name and descriptions and answers from the mock. A name bound to an interface or an abstract class reads them from it, so put the `#[Description]`s there and keep its parameter names in the implementation.
+
+An `input_schema` option takes a schema array, an `Illuminate\JsonSchema` type, an array of types or validation rules, as [structured output](./structured-output.md) does (not a class: a tool class's input comes from its `__invoke()`), and the tool then gets the input as an array. Rules give their schema only: a rule no schema can say, such as `exists`, isn't checked for a tool, so validate inside it.
+
 ## Reading tool calls
 
 When Claude decides to use a tool, the response contains `tool_use` content blocks:
@@ -157,7 +204,7 @@ If a tool fails, tell Claude with `is_error`:
 ]
 ```
 
-Claude will typically apologize and retry or ask for clarification.
+Claude will typically apologize and retry or ask for clarification. A tool class does this when it throws a `ToolError`.
 
 ## Controlling tool use
 

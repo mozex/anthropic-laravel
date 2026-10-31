@@ -90,6 +90,10 @@ arch('the connection manager')
         'Illuminate\Support\Traits\Macroable',
         'Illuminate\Database\Eloquent\Model',
         'InvalidArgumentException',
+        // Anthropic::tool()
+        'Anthropic\Tools\Tool',
+        'Closure',
+        'Illuminate\JsonSchema\Types\Type',
     ]);
 
 arch('the client builder')

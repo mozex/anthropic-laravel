@@ -10,6 +10,12 @@ This release requires `mozex/anthropic-php` 1.16. Read its [upgrade notes](https
 
 `Anthropic::messages()` gains `structured()`, which sends a request with a structured output format and returns the parsed reply. A subclass of `Anthropic\Laravel\Resources\Messages` that declares `structured()` with another signature no longer loads.
 
+### The Manager Gains tool()
+
+**Likelihood Of Impact: Low**
+
+`Anthropic::tool()` builds a tool definition from a class, an object or a closure. A subclass of `Anthropic\Laravel\AnthropicManager` that declares `tool()` with another signature no longer loads, and an `Anthropic::macro('tool', ...)` is now shadowed by the method.
+
 ## To 1.15.0
 
 This release requires `mozex/anthropic-php` 1.15. Read its [upgrade notes](https://github.com/mozex/anthropic-php/blob/main/UPGRADING.md#to-1150) as well.
