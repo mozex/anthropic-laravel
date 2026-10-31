@@ -30,6 +30,16 @@ class DoctorCommand extends Command
 
     protected $description = 'Checks the Anthropic configuration and the connection to the API.';
 
+    /**
+     * The platforms without a Models API, by driver.
+     */
+    private const NO_MODELS_API = [
+        'foundry' => 'Claude in Microsoft Foundry',
+        'bedrock-mantle' => 'Claude in Amazon Bedrock',
+        'bedrock' => 'Claude on Amazon Bedrock',
+        'vertex' => 'Claude Models on Google Cloud (Google managed)',
+    ];
+
     private bool $failed = false;
 
     public function handle(AnthropicManager $manager): int
@@ -93,12 +103,14 @@ class DoctorCommand extends Command
     {
         // An empty `ANTHROPIC_API_KEY=` line is no credential, though the default connection builds without one.
         $settings = $name === AnthropicManager::DEFAULT ? ClientBuilder::withLaravelAi($config) : $config;
-        $platform = AnthropicManager::isPlatform($config);
-        $hasCredential = $platform ? AnthropicManager::platformHasCredential($config) : ClientBuilder::hasCredential($settings);
+        $platform = AnthropicManager::platformDriver($config);
+        $hasCredential = $platform !== null ? AnthropicManager::platformHasCredential($config) : ClientBuilder::hasCredential($settings);
 
         if (! $hasCredential) {
             $message = match (true) {
-                $platform => "The Anthropic [{$name}] connection has no credential for its platform: set its api_key, or for Foundry an auth_token or a token_provider.",
+                $platform === 'foundry' => "The Anthropic [{$name}] connection has no credential for its platform: set its api_key, auth_token or token_provider.",
+                in_array($platform, ['google-cloud', 'vertex'], true) => "The Anthropic [{$name}] connection has no credential for its platform: set its token_provider, or `composer require google/auth` for the application default credentials.",
+                $platform !== null => "The Anthropic [{$name}] connection has no credential for its platform: set its api_key, or `composer require aws/aws-sdk-php` to sign with AWS credentials.",
                 $name === AnthropicManager::DEFAULT => ApiKeyIsMissing::create()->getMessage(),
                 default => ApiKeyIsMissing::forConnection($name)->getMessage(),
             };
@@ -123,7 +135,7 @@ class DoctorCommand extends Command
             return false;
         }
 
-        $this->passed('Credential', $platform ? 'set (the platform checks it on the first request)' : 'set');
+        $this->passed('Credential', $platform === null ? 'set' : $this->platformCredential($platform, $config));
 
         return $client;
     }
@@ -147,14 +159,42 @@ class DoctorCommand extends Command
     }
 
     /**
-     * One call that spends no tokens: the first page of the models list, which Foundry doesn't serve.
+     * What a platform's connection authenticates with: a key or token it names, or credentials found on the first
+     * request, which nothing here checks.
+     *
+     * @param  array<array-key, mixed>  $config
+     */
+    private function platformCredential(string $driver, array $config): string
+    {
+        // the keys this driver reads, in the order it takes them
+        $keys = match ($driver) {
+            'foundry' => ['api_key', 'auth_token', 'token_provider'],
+            'google-cloud', 'vertex' => ['token_provider'],
+            default => ['api_key', 'aws_access_key_id', 'aws_profile'],
+        };
+
+        foreach ($keys as $key) {
+            if (is_string($config[$key] ?? null) && trim($config[$key]) !== '') {
+                return "set ({$key})";
+            }
+        }
+
+        return in_array($driver, ['google-cloud', 'vertex'], true)
+            ? 'application default credentials, found on the first request'
+            : "the AWS SDK's default chain, found on the first request";
+    }
+
+    /**
+     * One call that spends no tokens: the first page of the models list, which some platforms don't serve.
      *
      * @param  array<array-key, mixed>  $config
      */
     private function api(ClientContract $client, array $config): bool
     {
-        if (is_string($config['driver'] ?? null) && strtolower($config['driver']) === 'foundry') {
-            $this->warning('API', 'not checked: Claude in Microsoft Foundry serves no Models API, the one call that spends no tokens.');
+        $driver = AnthropicManager::platformDriver($config) ?? '';
+
+        if (isset(self::NO_MODELS_API[$driver])) {
+            $this->warning('API', 'not checked: '.self::NO_MODELS_API[$driver].' serves no Models API, the one call that spends no tokens.');
 
             return false;
         }

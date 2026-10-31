@@ -57,7 +57,8 @@
         "symfony/var-dumper": "^7.2.6"
     },
     "suggest": {
-        "google/auth": "Authenticates a google-cloud connection with application default credentials",
+        "aws/aws-sdk-php": "Signs an aws, bedrock-mantle or bedrock connection's requests with AWS credentials",
+        "google/auth": "Authenticates a google-cloud or vertex connection with application default credentials",
         "laravel/mcp": "Turns an MCP client's tools into tool runner tools (Anthropic::mcpTools())",
         "laravel/nightwatch": "Records the client's requests as outgoing requests, attached on its own (http.nightwatch)",
         "laravel/telescope": "Records each request as a tagged client request entry (http.telescope)"

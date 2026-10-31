@@ -242,7 +242,7 @@ $reply = Anthropic::connection('support')->messages()->create([...]);
 
 The merge is shallow: a connection's `beta` or `headers` replaces the top level's instead of adding to it. A connection that sets `api_key` or `auth_token` inherits neither, so it never sends two credentials, and one whose key is unset throws `ApiKeyIsMissing` naming it. `default`, `organization`, `enterprise` and `compliance` are the manager's own names, so `connections` can't use them.
 
-A connection with a `driver` of `foundry`, `aws` or `google-cloud` goes to that cloud platform and takes none of the top level's credentials, workspace, URL, headers or fallback models. See [Cloud Platforms](./platforms.md).
+A connection with a `driver` of `foundry`, `aws`, `bedrock-mantle`, `bedrock`, `google-cloud` or `vertex` goes to that cloud platform and takes none of the top level's credentials, workspace, URL, headers or fallback models. See [Cloud Platforms](./platforms.md).
 
 A connection's client is built once, like a database connection; after changing its config at runtime, call `Anthropic::forgetConnection('support')` and the next call builds it again. Queue workers and Octane forget them between jobs and requests on their own. The default connection is the container's `ClientContract`, which stays as it was built: for a key that changes from one job to the next, use `withApiKey()` or a named connection.
 

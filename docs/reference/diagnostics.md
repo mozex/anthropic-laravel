@@ -18,7 +18,7 @@ It checks the default connection, or the one you name, and prints the base URL, 
 | Check | Fails when |
 |-------|------------|
 | Credential | the connection has no key or token (on a [cloud platform](./platforms.md), the one its driver needs) |
-| API | one page of the models list, which spends no tokens, comes back as an error or doesn't come back (skipped with a warning on Foundry, which has no Models API) |
+| API | one page of the models list, which spends no tokens, comes back as an error or doesn't come back (skipped with a warning on the platforms that have no Models API: Foundry, Bedrock and Vertex) |
 | Request timeout | `request_timeout` is 0, so a call never times out |
 | Queue `retry_after` | the default queue connection's `retry_after` (or a failover connection's members', or a connection Horizon uses) is at most the longest non-streamed call; another connection only warns, and a redis or database connection without one counts as Laravel's 60 seconds |
 | Horizon `timeout` | never fails: it warns when a supervisor Horizon runs in this environment has a `timeout` at most that longest call, since a job's own `$timeout` wins over it |

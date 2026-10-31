@@ -12,9 +12,12 @@ use Anthropic\Laravel\Ledger\Attribution;
 use Anthropic\Laravel\Schema\Schema;
 use Anthropic\Laravel\Testing\AnthropicFake;
 use Anthropic\Platforms\Aws;
+use Anthropic\Platforms\Bedrock;
+use Anthropic\Platforms\BedrockMantle;
 use Anthropic\Platforms\Foundry;
 use Anthropic\Platforms\GoogleCloud;
 use Anthropic\Platforms\Platform;
+use Anthropic\Platforms\Vertex;
 use Anthropic\Tools\Mcp\Mcp;
 use Anthropic\Tools\Mcp\McpServer;
 use Anthropic\Tools\Mcp\McpTool;
@@ -55,7 +58,7 @@ class AnthropicManager extends MultipleInstanceManager
     /**
      * The drivers that send a connection to a cloud platform.
      */
-    public const PLATFORM_DRIVERS = ['foundry', 'aws', 'google-cloud'];
+    public const PLATFORM_DRIVERS = ['foundry', 'aws', 'bedrock-mantle', 'bedrock', 'google-cloud', 'vertex'];
 
     /**
      * The names of the manager's own clients, which `connections` can't use.
@@ -407,7 +410,9 @@ class AnthropicManager extends MultipleInstanceManager
     }
 
     /**
-     * A connection to Claude Platform on AWS: `api_key`, `workspace_id`, and `region` or `base_url`.
+     * A connection to Claude Platform on AWS: `workspace_id`, `region` or `base_url`, and `api_key` or the AWS
+     * credentials that sign (`aws_access_key_id` and `aws_secret_access_key`, `aws_session_token`, `aws_profile`, else
+     * the AWS SDK's default chain).
      *
      * @param  array<array-key, mixed>  $config
      */
@@ -418,6 +423,48 @@ class AnthropicManager extends MultipleInstanceManager
             workspaceId: self::configString($config, 'workspace_id'),
             region: self::configString($config, 'region'),
             baseUrl: self::configString($config, 'base_url'),
+            awsAccessKey: self::configString($config, 'aws_access_key_id'),
+            awsSecretAccessKey: self::configString($config, 'aws_secret_access_key'),
+            awsSessionToken: self::configString($config, 'aws_session_token'),
+            awsProfile: self::configString($config, 'aws_profile'),
+        ));
+    }
+
+    /**
+     * A connection to Claude in Amazon Bedrock (its Messages endpoint): `region` or `base_url`, and `api_key` (a Bedrock
+     * bearer token) or the AWS credentials that sign, as `aws` takes them.
+     *
+     * @param  array<array-key, mixed>  $config
+     */
+    protected function createBedrockMantleDriver(array $config): ClientContract
+    {
+        return $this->platformClient($config, fn (): Platform => new BedrockMantle(
+            apiKey: self::configString($config, 'api_key'),
+            region: self::configString($config, 'region'),
+            baseUrl: self::configString($config, 'base_url'),
+            awsAccessKey: self::configString($config, 'aws_access_key_id'),
+            awsSecretAccessKey: self::configString($config, 'aws_secret_access_key'),
+            awsSessionToken: self::configString($config, 'aws_session_token'),
+            awsProfile: self::configString($config, 'aws_profile'),
+        ));
+    }
+
+    /**
+     * A connection to Claude on Amazon Bedrock through InvokeModel: `region` (else `us-east-1`) or `base_url`, and
+     * `api_key` (a Bedrock bearer token) or the AWS credentials that sign, as `aws` takes them.
+     *
+     * @param  array<array-key, mixed>  $config
+     */
+    protected function createBedrockDriver(array $config): ClientContract
+    {
+        return $this->platformClient($config, fn (): Platform => new Bedrock(
+            apiKey: self::configString($config, 'api_key'),
+            region: self::configString($config, 'region'),
+            baseUrl: self::configString($config, 'base_url'),
+            awsAccessKey: self::configString($config, 'aws_access_key_id'),
+            awsSecretAccessKey: self::configString($config, 'aws_secret_access_key'),
+            awsSessionToken: self::configString($config, 'aws_session_token'),
+            awsProfile: self::configString($config, 'aws_profile'),
         ));
     }
 
@@ -439,17 +486,60 @@ class AnthropicManager extends MultipleInstanceManager
     }
 
     /**
+     * A connection to Claude Models on Google Cloud (Google managed, Vertex): `region`, `project` and `base_url`, and the
+     * token from `token_provider`, else `google/auth`'s application default credentials.
+     *
+     * @param  array<array-key, mixed>  $config
+     */
+    protected function createVertexDriver(array $config): ClientContract
+    {
+        return $this->platformClient($config, fn (): Platform => new Vertex(
+            region: self::configString($config, 'region'),
+            project: self::configString($config, 'project'),
+            baseUrl: self::configString($config, 'base_url'),
+            tokenProvider: $this->tokenProvider($config),
+        ));
+    }
+
+    /**
      * Whether the connection's settings send it to a cloud platform.
      *
      * @param  array<array-key, mixed>  $config
      */
     public static function isPlatform(array $config): bool
     {
-        return in_array(self::driver($config), self::PLATFORM_DRIVERS, true);
+        return self::platformDriver($config) !== null;
     }
 
     /**
-     * The platform's client, a configuration error naming the connection (the client's messages name the environment
+     * The platform driver the connection names, as `PLATFORM_DRIVERS` spells it, in any spelling the manager resolves
+     * to the same method (`bedrock_mantle`, `BedrockMantle`, `aws` with a stray line break): it tries
+     * `create{Driver}Driver`, then the studly form, and PHP's method names ignore case, so case, `-`, `_` and whitespace
+     * don't matter. Null for the first-party API or a custom driver.
+     *
+     * @param  array<array-key, mixed>  $config
+     */
+    public static function platformDriver(array $config): ?string
+    {
+        if (! is_string($config['driver'] ?? null)) {
+            return null;
+        }
+
+        // `Str::studly()` drops `-`, `_` and every whitespace character, Unicode's too, as this pattern does
+        $driver = preg_replace('/[\s_-]+/u', '', strtolower($config['driver'])) ?? '';
+
+        foreach (self::PLATFORM_DRIVERS as $platform) {
+            if (str_replace('-', '', $platform) === $driver) {
+                return $platform;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * The platform's client; a configuration error, or a suggested package the platform needs and can't find
+     * (`aws/aws-sdk-php`, `google/auth`), rethrown naming the connection (the client's messages name the environment
      * variables `fromEnvironment()` reads, which a connection never does).
      *
      * @param  array<array-key, mixed>  $config
@@ -463,6 +553,14 @@ class AnthropicManager extends MultipleInstanceManager
             $platform = $build();
         } catch (PlatformArgumentException $e) {
             throw new InvalidArgumentException("The Anthropic [{$name}] connection: {$e->getMessage()}", previous: $e);
+        } catch (RuntimeException $e) {
+            // only the client's own: a missing package. A subclass (a network failure reaching the metadata server for
+            // the project) goes on as it is, so a catch for it still matches.
+            if ($e::class !== RuntimeException::class) {
+                throw $e;
+            }
+
+            throw new RuntimeException("The Anthropic [{$name}] connection: {$e->getMessage()}", previous: $e);
         }
 
         return ClientBuilder::make($this->app, $config, $name, $platform);
@@ -514,43 +612,23 @@ class AnthropicManager extends MultipleInstanceManager
     }
 
     /**
-     * Whether a platform's connection names its credential (Google Cloud's comes from a token provider or the
-     * application default credentials, so it always has one); the doctor asks before building it.
+     * Whether a platform's connection can authenticate, asked by the doctor before it builds one: Foundry with a key,
+     * a token or a provider; the AWS three with `api_key`, or the AWS SDK installed to sign; the Google two with a
+     * `token_provider`, or `google/auth` installed for the application default credentials.
      *
      * @param  array<array-key, mixed>  $config
      */
     public static function platformHasCredential(array $config): bool
     {
-        $keys = match (self::driver($config)) {
-            'foundry' => ['api_key', 'auth_token', 'token_provider'],
-            'aws' => ['api_key'],
-            default => [],
+        // a blank string reads as unset, as the drivers read it; any other value is the build's to judge
+        $filled = fn (string $key): bool => is_string($config[$key] ?? null) ? trim($config[$key]) !== '' : ($config[$key] ?? null) !== null;
+
+        return match (self::platformDriver($config)) {
+            'foundry' => $filled('api_key') || $filled('auth_token') || $filled('token_provider'),
+            'aws', 'bedrock-mantle', 'bedrock' => $filled('api_key') || class_exists('Aws\\Signature\\SignatureV4'),
+            'google-cloud', 'vertex' => $filled('token_provider') || interface_exists('Google\\Auth\\FetchAuthTokenInterface'),
+            default => true,
         };
-
-        if ($keys === []) {
-            return true;
-        }
-
-        foreach ($keys as $key) {
-            $value = $config[$key] ?? null;
-
-            // a blank string reads as unset, as the drivers read it; any other value is the build's to judge
-            if (is_string($value) ? trim($value) !== '' : $value !== null) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /**
-     * The connection's driver in lower case, since the manager takes it in any case; blank without one.
-     *
-     * @param  array<array-key, mixed>  $config
-     */
-    private static function driver(array $config): string
-    {
-        return is_string($config['driver'] ?? null) ? strtolower($config['driver']) : '';
     }
 
     /**
@@ -598,11 +676,20 @@ class AnthropicManager extends MultipleInstanceManager
             unset($config['api_key'], $config['auth_token']);
         }
 
+        // A driver of the app's own (`extend()`) runs in place of the package's, so it still takes the top level.
+        $custom = is_string($own['driver'] ?? null) && isset($this->customCreators[$own['driver']]);
+        $platform = $custom ? null : self::platformDriver($own);
+
         // A platform's connection takes none of the first-party API's: its key, token, workspace, URL or headers (a
         // gateway's credential among them) would go to the platform's host, and the refusal fallback's first-party
         // models mean nothing there.
-        if (self::isPlatform($own)) {
+        if ($platform !== null) {
             unset($config['api_key'], $config['auth_token'], $config['workspace_id'], $config['base_url'], $config['base_uri'], $config['headers'], $config['fallback_models']);
+        }
+
+        // InvokeModel's ARN-versioned models refuse the newer API versions, so a `bedrock` connection takes only its own
+        if ($platform === 'bedrock') {
+            unset($config['api_version']);
         }
 
         return array_replace($config, $own);
