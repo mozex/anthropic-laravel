@@ -3,7 +3,7 @@ title: Admin API
 weight: 10
 ---
 
-The Admin API manages your organization (its members, workspaces, invites, API keys and rate limits) and reports what it spends. It takes an Admin API key, which starts with `sk-ant-admin` and which only an admin can create, in the Console. Put it in `.env`:
+The Admin API manages your organization (its members, workspaces, invites, API keys, rate limits, service accounts and compliance settings) and reports what it spends. It takes an Admin API key, which starts with `sk-ant-admin` and which only an admin can create, in the Console. Put it in `.env`:
 
 ```dotenv
 ANTHROPIC_ADMIN_KEY=sk-ant-admin...
@@ -175,9 +175,57 @@ foreach ($rows as $row) {
 
 The figures usually lag the usage by about 4 hours (up to a day) and can change until about a week after the month ends. `--by=day` covers the same whole UTC hours as the other views, so its first and last days are partial. The older `usageReport()` and `costReport()` calls still work, but the analytics API replaces them.
 
+## Service accounts
+
+Service accounts are the identities that service account keys and workload identity federation tokens act as. Their endpoints, from either side (`serviceAccounts()` and `workspaces()->serviceAccounts()`), take an `org:admin` OAuth token, never an Admin API key, so `Anthropic::organization()` can't reach them. Name a connection whose credential renews itself (see [Credentials](../reference/credentials.md)):
+
+```php
+// config/anthropic.php
+'connections' => [
+    // a server: a federation rule with the org:admin scope, made in the Console, targeting an admin service account
+    'org-admin' => [
+        'federation' => [
+            'rule_id' => env('ANTHROPIC_ORG_ADMIN_RULE_ID'),
+            'organization_id' => env('ANTHROPIC_ORGANIZATION_ID'),
+            'service_account_id' => env('ANTHROPIC_ORG_ADMIN_SERVICE_ACCOUNT_ID'),
+            'identity_token_file' => env('ANTHROPIC_IDENTITY_TOKEN_FILE'),
+        ],
+        'workspace_id' => null,
+    ],
+
+    // your own machine, after `ant auth login --profile admin --scope "org:admin"`:
+    // 'org-admin' => ['profile' => 'admin', 'workspace_id' => null],
+],
+```
+
+A token pasted into `auth_token` would stop working when it expires, and interactive ones are short-lived. A federated token acts as a service account, so some calls, such as creating an admin service account, need your own login.
+
+```php
+use Anthropic\Laravel\Facades\Anthropic;
+
+$accounts = Anthropic::connection('org-admin')->organization()->serviceAccounts();
+
+$deployer = $accounts->create(['name' => 'deploy-pipeline', 'description' => 'Deploy pipeline']);
+
+$accounts->workspaces()->add($deployer->id, [
+    'workspace_id' => $team->anthropic_workspace_id,
+    'workspace_role' => 'workspace_developer',
+]);
+```
+
+A name is lowercase letters, digits and hyphens. `$accounts->archive($id)` stops every key the account holds, and it's a 400 while a federation rule still targets the account: archive the rule first. Under `Anthropic::fake()`, these calls are recorded on the `org-admin` connection, which has to be in the config.
+
+## Compliance settings
+
+The compliance settings take the admin key:
+
+```php
+Anthropic::organization()->complianceSettings()->retrieve()->state->type; // 'enabled' or 'disabled'
+```
+
 ## Other endpoints and API versions
 
-`Anthropic::organization()` covers the endpoints above. For an Admin endpoint the package has no method for yet, or to read with API version `2026-10-21` (which drops a key's top-level `workspace_id` and a rate limit's `group_type`), add a connection holding the admin key. It has `request()` and `withOptions()` like any other:
+`Anthropic::organization()` covers the endpoints above, service accounts aside. For an Admin endpoint the package has no method for yet, or to read with API version `2026-10-21` (which drops a key's top-level `workspace_id` and a rate limit's `group_type`), add a connection holding the admin key. It has `request()` and `withOptions()` like any other:
 
 ```php
 // config/anthropic.php
@@ -216,4 +264,4 @@ $fake->assertSentOn('organization', Users::class, 2);
 
 ---
 
-For every field and filter, see the [Admin API page in the PHP docs](https://mozex.dev/docs/anthropic-php/v1/usage/organization) or Anthropic's [Admin API](https://platform.claude.com/docs/en/manage-claude/admin-api), [Workspaces](https://platform.claude.com/docs/en/manage-claude/workspaces) and [Usage and Cost Analytics API](https://platform.claude.com/docs/en/manage-claude/usage-cost-analytics-api) guides.
+For every field and filter, see the [Admin API page in the PHP docs](https://mozex.dev/docs/anthropic-php/v1/usage/organization) or Anthropic's [Admin API](https://platform.claude.com/docs/en/manage-claude/admin-api), [Workspaces](https://platform.claude.com/docs/en/manage-claude/workspaces), [Usage and Cost Analytics API](https://platform.claude.com/docs/en/manage-claude/usage-cost-analytics-api) and [WIF Admin API](https://platform.claude.com/docs/en/manage-claude/wif-admin-api) guides.
