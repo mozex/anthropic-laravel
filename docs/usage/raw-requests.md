@@ -3,7 +3,7 @@ title: Raw Requests
 weight: 11
 ---
 
-`Anthropic::request()` calls any API path, for an endpoint the package has no method for yet. Your key, the config's headers and retries, and `Anthropic::withOptions()` all apply, and an error status throws the same exceptions as every other call.
+`Anthropic::request()` calls any API path, for an endpoint the package has no method for yet (the example uses Skills, which also has [its own resource](./skills.md)). Your key, the config's headers and retries, and `Anthropic::withOptions()` all apply, and an error status throws the same exceptions as every other call.
 
 ```php
 use Anthropic\Laravel\Facades\Anthropic;

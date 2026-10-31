@@ -5,13 +5,13 @@ weight: 0
 
 Anthropic Laravel is the Claude companion for Laravel. It puts the [Anthropic API](https://platform.claude.com/docs/en/about-claude/models/overview) behind an `Anthropic::` facade, the Claude-specific parts a provider-neutral package leaves out included: Message Batches, token counting, the rate-limit headers on every response, and refusal fallback with its fallback credit. It runs on [Anthropic PHP](https://mozex.dev/docs/anthropic-php/v1), the community-maintained PHP SDK, and sits beside [laravel/ai](./reference/laravel-ai.md) without getting in its way.
 
-Under the hood, every request is handled by the underlying PHP package, so you get full access to every Anthropic API feature (messages, streaming, tool use, extended thinking, web search, code execution, citations, token counting, batches, and files) without the framework-agnostic boilerplate.
+Under the hood, every request is handled by the underlying PHP package, so you get full access to every Anthropic API feature (messages, streaming, tool use, extended thinking, web search, code execution, citations, token counting, batches, files, skills and user profiles) without the framework-agnostic boilerplate.
 
 > **Not using Laravel?** Use the framework-agnostic [Anthropic PHP](https://github.com/mozex/anthropic-php) package directly.
 
 ## Why this package
 
-**One Facade for everything.** `Anthropic::messages()`, `Anthropic::models()`, `Anthropic::batches()`, `Anthropic::files()`, and the deprecated `Anthropic::completions()`. No factory setup, no client instantiation. The service provider handles it.
+**One Facade for everything.** `Anthropic::messages()`, `Anthropic::models()`, `Anthropic::batches()`, `Anthropic::files()`, `Anthropic::skills()`, `Anthropic::userProfiles()`, and the deprecated `Anthropic::completions()`. No factory setup, no client instantiation. The service provider handles it.
 
 **Publishable config with env support.** Run `php artisan anthropic:install` once and you've got a `config/anthropic.php` file, an `ANTHROPIC_API_KEY` entry in `.env` (plus the optional settings, commented out), and you're ready to go.
 
@@ -133,6 +133,8 @@ See [Testing](./reference/testing.md) for the full set of fake patterns and asse
 - [Usage Ledger](./usage/usage-ledger.md): Record every call's tokens, billed to a user, team or feature
 - [Token Budgets](./usage/token-budgets.md): Cap the tokens a user or team spends, refusing calls before they're sent
 - [Files](./usage/files.md): Upload documents once, reference them by `file_id` in later requests
+- [Skills](./usage/skills.md): Push your skills from a directory or a disk with `anthropic:skills:push`
+- [User Profiles](./usage/user-profiles.md): Attribute requests to your customers, so a restriction stays with one of them
 - [Completions](./usage/completions.md): The deprecated Text Completions API
 - [Raw Requests](./usage/raw-requests.md): Call an endpoint the package has no method for yet
 

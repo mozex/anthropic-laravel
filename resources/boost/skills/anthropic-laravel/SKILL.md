@@ -1,6 +1,6 @@
 ---
 name: anthropic-laravel
-description: Use when writing Laravel code that calls the Anthropic Claude API through `mozex/anthropic-laravel` or the underlying `mozex/anthropic-php` SDK, including structured output (JSON answers as a class, an `Illuminate\JsonSchema` type or validation rules, through `structured()`), the Claude-only work laravel/ai doesn't cover (Message Batches, token counting, the Files and Skills APIs, rate-limit headers, refusal fallback, Managed Agents, the Admin and usage reports) and named connections or per-tenant keys. Trigger on any mention of the `Anthropic` facade, `anthropic-laravel`, `Anthropic::messages()`, `Anthropic::batches()`, `Anthropic::models()`, `Anthropic::files()`, `Anthropic::request()`, `Anthropic::fake()`, `CreateResponse`, `FileResponse`, `ErrorException`, or any Claude/Anthropic API work in a Laravel project (controllers, queued jobs, Livewire components). Also trigger on requests to wire Claude into a Laravel app for chat, streaming responses, function calling (tool use), computer and browser toolsets, extended thinking, web search, code execution, the MCP connector, document citations, bulk processing with batches, uploading and referencing files by `file_id`, calling an API endpoint the package doesn't wrap yet, token counting before sending, or testing code that calls the API.
+description: Use when writing Laravel code that calls the Claude API through `mozex/anthropic-laravel` or `mozex/anthropic-php` for messages, streaming, tool use (computer and browser toolsets, MCP), structured output (`structured()`), extended thinking, web search, code execution, citations, and the Claude-only work laravel/ai leaves out (Message Batches, token counting, Files and Skills from Storage disks, user profiles, rate-limit headers, refusal fallback, Managed Agents, the Admin and usage reports), with named connections or per-tenant keys. Trigger on the `Anthropic` facade, `anthropic-laravel`, `Anthropic::messages()`, `batches()`, `models()`, `files()`, `skills()`, `userProfiles()`, `request()` or `fake()`, `CreateResponse`, `ErrorException`, or any Claude/Anthropic API work in a Laravel app (controllers, queued jobs, Livewire components), including wiring chat or streaming into an app, pushing skills, attributing requests to end customers, and testing code that calls the API.
 ---
 
 # Anthropic Laravel
@@ -568,6 +568,25 @@ Typical Laravel pattern: keep the ID in a column cast with `AsAnthropicFile`; wh
 If `files-api-2025-04-14` is still in `config('anthropic.beta')`, take it out: with it the Files calls keep the beta's shapes and `expiresAt` stays null.
 
 Rate limit: ~500 Files calls per minute. Throttle with `RateLimiter::for('anthropic-files', fn () => Limit::perMinute(450))` and a `RateLimited('anthropic-files')` middleware on the job.
+
+## Skills
+
+Custom skills are GA (no beta; take `skills-2025-10-02` out of `config('anthropic.beta')`, or the responses can't read the beta shapes).
+
+```php
+// php artisan anthropic:skills:push resources/skills/refunds [--skill=skill_...] [--display-name=] [--disk=s3]
+$skill = Anthropic::skills()->createFromDisk('s3', 'skills/refunds');            // files named refunds/SKILL.md, ..., opened lazily
+Anthropic::skills()->createVersionFromDisk($skill->id, 's3', 'skills/refunds');  // a whole snapshot, same SKILL.md name
+Anthropic::skills()->create(['files' => Upload::fromDirectory(resource_path('skills/refunds'))]);
+Anthropic::skills()->versions()->retrieve($skillId);                             // 'latest' by default
+Anthropic::skills()->versions()->download($skillId, $versionId);                 // zip; a version ID, never 'latest'
+```
+
+Use one in Messages with `'container' => ['skills' => [['type' => 'custom', 'skill_id' => $id, 'version' => 'latest']]]` and the `code_execution_20250825` tool. `SkillResponse`: `id`, `displayName`, `latestVersionId`, `source->type`; `SkillVersionResponse`: `id`, `skillId`, `name`, `description`. Deleting a skill deletes its versions; its only version can't be deleted alone. The fake records `Anthropic\Resources\Skills` and `Anthropic\Resources\SkillVersions`.
+
+## User profiles
+
+For a platform serving its own customers: one profile per customer (`Anthropic::userProfiles()->create([...])`, not idempotent; `access_type` `passthrough` for a resold company), its `uprof_` ID stored on the user, and every request for them sent through `Anthropic::withOptions(['user_profile_id' => $id])` (the `anthropic-user-profile-id` header; batches and token counting too). `retrieve()` gives `enforcementStatus` (`unrestricted|pending|restricted|banned`) and `enforcementActions`; `iterate(['enforcement_status' => ['restricted', 'banned']])` walks short filtered pages. `update()` merges `metadata`; `createActionUrl($id, ['action' => ['type' => 'enroll_end_user']])`.
 
 ## Error handling
 

@@ -8,10 +8,12 @@ use Anthropic\Client;
 use Anthropic\Contracts\ClientContract;
 use Anthropic\Contracts\Resources\BatchesContract;
 use Anthropic\Contracts\Resources\CompletionsContract;
+use Anthropic\Contracts\Resources\UserProfilesContract;
 use Anthropic\Laravel\Batches\PendingBatch;
 use Anthropic\Laravel\Resources\Files;
 use Anthropic\Laravel\Resources\Messages;
 use Anthropic\Laravel\Resources\Models;
+use Anthropic\Laravel\Resources\Skills;
 use Anthropic\Responses\Raw\RawResponse;
 use SensitiveParameter;
 
@@ -107,6 +109,19 @@ class Connection implements ClientContract
     public function files(): Files
     {
         return new Files($this->client->files());
+    }
+
+    /**
+     * The Skills resource that also creates a skill, or a version of one, from a directory on a `Storage` disk.
+     */
+    public function skills(): Skills
+    {
+        return new Skills($this->client->skills());
+    }
+
+    public function userProfiles(): UserProfilesContract
+    {
+        return $this->client->userProfiles();
     }
 
     /**

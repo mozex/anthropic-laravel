@@ -11,6 +11,7 @@ use Anthropic\Laravel\Facades\Anthropic;
 use Anthropic\Laravel\Resources\Files as LaravelFiles;
 use Anthropic\Laravel\Resources\Messages as LaravelMessages;
 use Anthropic\Laravel\Resources\Models as LaravelModels;
+use Anthropic\Laravel\Resources\Skills as LaravelSkills;
 use Anthropic\Laravel\ServiceProvider;
 use Anthropic\Resources\Batches;
 use Anthropic\Resources\Completions;
@@ -18,6 +19,7 @@ use Anthropic\Resources\Files;
 use Anthropic\Resources\Messages;
 use Anthropic\Resources\Models;
 use Anthropic\Resources\Raw;
+use Anthropic\Resources\UserProfiles;
 use Anthropic\Responses\Batches\BatchResponse;
 use Anthropic\Responses\Completions\CreateResponse;
 use Anthropic\Responses\Files\DeletedFileResponse;
@@ -54,7 +56,9 @@ it('resolves resources', function () {
         ->and(Anthropic::messages())->toBeInstanceOf(LaravelMessages::class)
         ->and(Anthropic::models())->toBeInstanceOf(LaravelModels::class)
         ->and(Anthropic::batches())->toBeInstanceOf(Batches::class)
-        ->and(Anthropic::files())->toBeInstanceOf(LaravelFiles::class);
+        ->and(Anthropic::files())->toBeInstanceOf(LaravelFiles::class)
+        ->and(Anthropic::skills())->toBeInstanceOf(LaravelSkills::class)
+        ->and(Anthropic::userProfiles())->toBeInstanceOf(UserProfiles::class);
 });
 
 test('a second fake in a container without the provider replaces the first', function () {

@@ -16,6 +16,12 @@ The Files API is generally available. If you put `files-api-2025-04-14` in `conf
 
 `Anthropic::files()` and a connection's `files()` return `Anthropic\Laravel\Resources\Files`, which implements `FilesContract` and passes every call to the client's resource, as `messages()` and `models()` already did. Code typed against `FilesContract` keeps working. A check like `instanceof Anthropic\Resources\Files`, or `instanceof FilesTestResource` under the fake, is now false, and a parameter or property typed with either class throws a `TypeError`: type it `FilesContract`, and assert on the fake with `Anthropic::assertSent()`. A `Connection` subclass that declares `files()` returning `FilesContract` no longer loads.
 
+### Connections Gain skills() And userProfiles()
+
+**Likelihood Of Impact: Low**
+
+`Anthropic::skills()` returns `Anthropic\Laravel\Resources\Skills`, the client's Skills resource with `createFromDisk()` and `createVersionFromDisk()`, and `Anthropic::userProfiles()` the client's user profiles resource. A `Connection` subclass that declares either with another signature no longer loads.
+
 ## To 1.17.0
 
 This release requires `mozex/anthropic-php` 1.17. Read its [upgrade notes](https://github.com/mozex/anthropic-php/blob/main/UPGRADING.md#to-1170) as well.

@@ -27,6 +27,8 @@ use Throwable;
  * @method static \Anthropic\Laravel\Resources\Models models()
  * @method static \Anthropic\Resources\Batches batches()
  * @method static \Anthropic\Laravel\Resources\Files files()
+ * @method static \Anthropic\Laravel\Resources\Skills skills()
+ * @method static \Anthropic\Resources\UserProfiles userProfiles()
  * @method static \Anthropic\Laravel\Connection withOptions(array<string, mixed> $options)
  * @method static \Anthropic\Responses\Raw\RawResponse request(string $method, string $path, array<string, mixed> $parameters = [])
  * @method static \Anthropic\Laravel\Batches\PendingBatch batch(array<int, array<string, mixed>> $requests)

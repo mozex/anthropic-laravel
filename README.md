@@ -31,6 +31,8 @@ The Claude companion for Laravel. It puts the [Anthropic API](https://platform.c
   - [Models](https://mozex.dev/docs/anthropic-laravel/v1/usage/models)
   - [Batches](https://mozex.dev/docs/anthropic-laravel/v1/usage/batches)
   - [Files](https://mozex.dev/docs/anthropic-laravel/v1/usage/files)
+  - [Skills](https://mozex.dev/docs/anthropic-laravel/v1/usage/skills)
+  - [User Profiles](https://mozex.dev/docs/anthropic-laravel/v1/usage/user-profiles)
   - [Completions](https://mozex.dev/docs/anthropic-laravel/v1/usage/completions)
   - [Raw Requests](https://mozex.dev/docs/anthropic-laravel/v1/usage/raw-requests)
   - [Usage Ledger](https://mozex.dev/docs/anthropic-laravel/v1/usage/usage-ledger)
@@ -55,7 +57,7 @@ Business sponsors get logo placement in package READMEs. [**See sponsorship tier
 
 ## Why This Package
 
-**`Anthropic::` Facade for everything.** `Anthropic::messages()`, `Anthropic::models()`, `Anthropic::batches()`, `Anthropic::files()`, and the deprecated `Anthropic::completions()`. No client instantiation, no factory setup. The service provider handles it.
+**`Anthropic::` Facade for everything.** `Anthropic::messages()`, `Anthropic::models()`, `Anthropic::batches()`, `Anthropic::files()`, `Anthropic::skills()`, `Anthropic::userProfiles()`, and the deprecated `Anthropic::completions()`. No client instantiation, no factory setup. The service provider handles it.
 
 **`Anthropic::fake()` in your tests.** Swap the real client with a fake, queue responses, and assert exactly which requests were sent. Pairs with Laravel's existing testing idioms like `Event::fake()` and `Queue::fake()`. [See the testing docs →](https://mozex.dev/docs/anthropic-laravel/v1/reference/testing)
 
