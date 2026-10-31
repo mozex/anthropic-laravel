@@ -77,7 +77,7 @@ class Connection implements ClientContract
      */
     public function messages(): Messages
     {
-        return new Messages($this->client->messages());
+        return new Messages($this->client->messages(), $this->name);
     }
 
     /**

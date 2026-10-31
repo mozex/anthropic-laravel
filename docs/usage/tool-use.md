@@ -78,11 +78,60 @@ $results = collect($response->content)
     ->all();
 ```
 
-`handles()` matches the tool's name and never a computer or browser toolset member of the same name. The input is checked against the schema before the tool runs, and an input that fails comes back to Claude as an `is_error` result listing what's wrong. Throw `Anthropic\Exceptions\ToolError` to answer with an error Claude can act on; any other exception is thrown as it is, so it reaches your error tracker instead of the model. A closure works too, with its name: `Anthropic::tool(fn (string $location) => ..., name: 'get_weather')`. Pass `options: ['strict' => true]` for strict tool use, and `name:` when two tool classes share a short name (`Billing\LookUpOrder` and `Shipping\LookUpOrder` would both be `look_up_order`).
+`handles()` matches the tool's name and never a computer or browser toolset member of the same name. The input is checked against the schema before the tool runs, and an input that fails comes back to Claude as an `is_error` result listing what's wrong. Throw `Anthropic\Exceptions\ToolError` to answer with an error Claude can act on. Outside the tool runner, any other exception is thrown as it is, so it reaches your error tracker instead of the model. A closure works too, with its name: `Anthropic::tool(fn (string $location) => ..., name: 'get_weather')`. Pass `options: ['strict' => true]` for strict tool use, and `name:` when two tool classes share a short name (`Billing\LookUpOrder` and `Shipping\LookUpOrder` would both be `look_up_order`).
 
 The definition is read from the class you name, and only the calls go to what the container resolves. So in a test, `$this->mock(GetWeather::class, fn ($mock) => $mock->shouldReceive('__invoke')->andReturn('15 degrees'))` keeps the tool's name and descriptions and answers from the mock. A name bound to an interface or an abstract class reads them from it, so put the `#[Description]`s there and keep its parameter names in the implementation.
 
 An `input_schema` option takes a schema array, an `Illuminate\JsonSchema` type, an array of types or validation rules, as [structured output](./structured-output.md) does (not a class: a tool class's input comes from its `__invoke()`), and the tool then gets the input as an array. Rules give their schema only: a rule no schema can say, such as `exists`, isn't checked for a tool, and neither is a `decimal` field's `min`, `max`, `size` or `between` (the field is a string, and the schema gives the bound as a number), so validate inside it.
+
+## The tool runner
+
+`toolRunner()` runs the whole loop: it sends the request, runs the tools Claude calls, sends the results, and stops at a reply that calls none. The tools go in their own argument, never in the parameters. Tool classes go in by name and are resolved from the container; a closure goes in as `Anthropic::tool(fn (...) => ..., name: 'get_weather')`, and a server tool's plain definition is sent but never run:
+
+```php
+use Anthropic\Laravel\Facades\Anthropic;
+
+$reply = Anthropic::messages()->toolRunner([
+    'model' => 'claude-sonnet-5-5',
+    'max_tokens' => 1024,
+    'messages' => [['role' => 'user', 'content' => $request->input('question')]],
+], [GetWeather::class, LookUpOrder::class], maxIterations: 10)->runUntilDone();
+```
+
+Iterate it instead to see each reply as it comes. A tool that throws answers Claude with an `is_error` result and the exception's message, and the package reports the exception to your error tracker. That message reaches Claude too, so keep secrets out of it: a `QueryException` carries its SQL and bindings, so catch it in the tool and throw a `ToolError` that says what failed. Every call dispatches an `Anthropic\Laravel\Events\ToolCalled` event with the connection, the tool's name, input, result and whether it failed:
+
+```php
+use Anthropic\Laravel\Events\ToolCalled;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Log;
+
+Event::listen(function (ToolCalled $event) {
+    Log::info('Claude called a tool', ['tool' => $event->name, 'failed' => $event->isError]);
+});
+```
+
+A long run belongs in a queued job, since each turn is an API call. A retried job starts the run over and calls its tools again, so make a tool that changes data safe to repeat. An API error on the runner's own requests still throws, so the job's retry and `ThrottlesAnthropic` see it, but one that a tool's own call to Claude gets is that tool's exception, and goes to Claude as its error.
+
+The runner works over a [message thread](./threads.md), so each request after the first sends only its new messages; pass `thread: false` to send the whole history every time.
+
+In tests, queue the replies on `Anthropic::fake()` and check the tool results each turn sent:
+
+```php
+use Anthropic\Laravel\Facades\Anthropic;
+use Anthropic\Resources\Messages;
+use Anthropic\Responses\Messages\CreateResponse;
+use Anthropic\Testing\Blocks;
+
+$fake = Anthropic::fake([
+    CreateResponse::fake(['stop_reason' => 'tool_use', 'content' => [Blocks::toolUse('get_weather', ['location' => 'Paris'])]]),
+    CreateResponse::fake(),
+]);
+
+// run the code that calls toolRunner()
+
+// on the thread, the second request sends only the tool_result blocks, in one user message
+$results = $fake->sent(Messages::class)[1]->args()[0]['messages'][0]['content'];
+```
 
 ## Reading tool calls
 

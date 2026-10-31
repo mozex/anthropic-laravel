@@ -5,14 +5,24 @@ declare(strict_types=1);
 namespace Anthropic\Laravel\Resources;
 
 use Anthropic\Contracts\Resources\MessagesContract;
+use Anthropic\Contracts\ToolContract;
 use Anthropic\Exceptions\StructuredOutputException;
+use Anthropic\Laravel\AnthropicManager;
+use Anthropic\Laravel\Events\ToolCalled;
 use Anthropic\Laravel\Responses\StreamResponse;
 use Anthropic\Laravel\Schema\Schema;
 use Anthropic\Laravel\Threads\MessageThread;
 use Anthropic\Responses\Messages\CountTokensResponse;
 use Anthropic\Responses\Messages\CreateResponse;
+use Anthropic\Threads\MessageThread as ClientMessageThread;
+use Anthropic\Tools\ToolRunner;
+use Illuminate\Container\Container;
+use Illuminate\Contracts\Debug\ExceptionHandler;
+use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\JsonSchema\Types\Type;
 use Illuminate\Support\Facades\Validator;
+use InvalidArgumentException;
+use Throwable;
 
 /**
  * A connection's Messages resource whose streams have Laravel's responses (`toEventStream()` and the others): the PHP
@@ -22,7 +32,13 @@ use Illuminate\Support\Facades\Validator;
  */
 class Messages implements MessagesContract
 {
-    public function __construct(private readonly MessagesContract $messages) {}
+    /**
+     * @param  string  $connection  the connection's name, for the events this resource dispatches itself
+     */
+    public function __construct(
+        private readonly MessagesContract $messages,
+        private readonly string $connection = AnthropicManager::DEFAULT,
+    ) {}
 
     /**
      * @param  array<string, mixed>  $parameters
@@ -74,6 +90,45 @@ class Messages implements MessagesContract
     public function thread(array $parameters = [], bool $continueUnthreaded = false): MessageThread
     {
         return new MessageThread($this, $parameters, $continueUnthreaded);
+    }
+
+    /**
+     * The client's tool runner over this resource: a tool given as a class name or an invokable object goes through
+     * `Anthropic::tool()` (its definition from the class; a class name's instance from the container), a
+     * `ToolContract` class name (a toolset's handler) is built by the container and used as it is, each call
+     * dispatches a `ToolCalled` event, and an exception a tool throws is reported, while Claude still gets it as an
+     * `is_error` result.
+     *
+     * @param  array<string, mixed>  $parameters
+     * @param  list<class-string|object|ToolContract|array<array-key, mixed>>  $tools
+     */
+    public function toolRunner(array $parameters, array $tools = [], ?int $maxIterations = null, ClientMessageThread|bool $thread = true): ToolRunner
+    {
+        $container = Container::getInstance();
+        $tools = array_map(fn (string|object|array $tool): ToolContract|array => match (true) {
+            $tool instanceof ToolContract, is_array($tool) => $tool,
+            is_string($tool) && is_subclass_of($tool, ToolContract::class) => self::handler($container, $tool),
+            default => $container->make(AnthropicManager::class)->tool($tool),
+        }, $tools);
+
+        return (new ToolRunner($this, $parameters, $tools, $maxIterations, $thread))
+            ->onToolCall(function (array $call, array $result, ?Throwable $error) use ($container): void {
+                if ($error !== null && $container->bound(ExceptionHandler::class)) {
+                    $container->make(ExceptionHandler::class)->report($error);
+                }
+
+                if ($container->bound(Dispatcher::class)) {
+                    $container->make(Dispatcher::class)->dispatch(new ToolCalled(
+                        $this->connection,
+                        is_string($call['name'] ?? null) ? $call['name'] : '',
+                        is_string($call['id'] ?? null) ? $call['id'] : '',
+                        is_string($call['toolset_name'] ?? null) ? $call['toolset_name'] : null,
+                        is_array($call['input'] ?? null) ? $call['input'] : [],
+                        $result,
+                        ($result['is_error'] ?? false) === true,
+                    ));
+                }
+            });
     }
 
     /**
@@ -157,6 +212,20 @@ class Messages implements MessagesContract
         }
 
         return $text;
+    }
+
+    /**
+     * A `ToolContract` class (a toolset's handler) the container builds; a binding can resolve its name to anything.
+     */
+    private static function handler(Container $container, string $class): ToolContract
+    {
+        $handler = $container->make($class);
+
+        if (! $handler instanceof ToolContract) {
+            throw new InvalidArgumentException("The container resolved the tool [{$class}] to ".get_debug_type($handler).', not a ToolContract.');
+        }
+
+        return $handler;
     }
 
     /**

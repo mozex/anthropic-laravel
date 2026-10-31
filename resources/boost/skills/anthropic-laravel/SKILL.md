@@ -369,7 +369,9 @@ foreach ($response->content as $block) {
 }
 ```
 
-`result()` checks the input against the schema first (a failure is an `is_error` result listing the errors) and turns a thrown `Anthropic\Exceptions\ToolError` into `is_error: true` with its content. Any other exception propagates, so a secret in its message never reaches Claude.
+`Anthropic::messages()->toolRunner($params, [GetWeather::class, $tool], maxIterations: 10)->runUntilDone()` runs the whole loop (over a message thread unless `thread: false`): tools run, results go back, it stops at a reply without calls, and `pause_turn` resumes. A tool's exception answers Claude with `is_error` and its message, gets reported, and every call fires `Anthropic\Laravel\Events\ToolCalled`. `pushMessages()`/`setMessagesParams()` while handling a reply take that turn over; `addTools()`/`removeTools()` change tools without touching `tools`, under the `inline-tools-2026-09-15` beta, and take `Tool` objects (`Anthropic::tool(GetWeather::class)`), never class names (`removeTools()` also takes a tool's name).
+
+`result()` checks the input against the schema first (a failure is an `is_error` result listing the errors) and turns a thrown `Anthropic\Exceptions\ToolError` into `is_error: true` with its content. Any other exception propagates from `result()`, so a secret in its message never reaches Claude; the tool runner instead answers with the message (and reports the exception), so a tool run there catches what can carry a secret, a `QueryException`'s SQL say, and throws a `ToolError`.
 
 ## Structured output
 

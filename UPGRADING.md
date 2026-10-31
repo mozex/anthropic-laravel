@@ -4,11 +4,11 @@
 
 This release requires `mozex/anthropic-php` 1.17. Read its [upgrade notes](https://github.com/mozex/anthropic-php/blob/main/UPGRADING.md#to-1170) as well.
 
-### The Messages Resource Gains thread()
+### The Messages Resource Gains thread() And toolRunner()
 
 **Likelihood Of Impact: Low**
 
-`Anthropic::messages()` gains `thread()`, which starts a message thread. A subclass of `Anthropic\Laravel\Resources\Messages` that declares `thread()` with another signature no longer loads.
+`Anthropic::messages()` gains `thread()`, which starts a message thread, and `toolRunner()`, which runs the tool loop. A subclass of `Anthropic\Laravel\Resources\Messages` that declares either with another signature no longer loads.
 
 ## To 1.16.0
 
