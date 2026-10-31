@@ -59,7 +59,7 @@ php artisan anthropic:usage --by=day
 php artisan anthropic:usage --by=connection
 ```
 
-Each row has the requests and the input, output and cache tokens.
+Each row has the requests and the input, output and cache tokens. The ledger holds this app's calls only; `--organization` sums the whole organization's from the Admin API instead (see [Admin API](./organization.md#usage-and-cost)).
 
 ## Pruning old rows
 

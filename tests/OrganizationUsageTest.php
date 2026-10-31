@@ -1,0 +1,243 @@
+<?php
+
+declare(strict_types=1);
+
+use Anthropic\Exceptions\ConnectionException;
+use Anthropic\Exceptions\PermissionDeniedException;
+use Anthropic\Laravel\Facades\Anthropic;
+use Anthropic\Laravel\Notifications\UsageDigest;
+use Anthropic\Resources\Organization\AnalyticsCost;
+use Anthropic\Resources\Organization\AnalyticsUsage;
+use Anthropic\Responses\Organization\AnalyticsCostListResponse;
+use Anthropic\Responses\Organization\AnalyticsUsageListResponse;
+use Anthropic\Testing\Enums\OverrideStrategy;
+use Anthropic\Testing\Responses\Fixtures\Organization\AnalyticsCostListResponseFixture;
+use Anthropic\Testing\Responses\Fixtures\Organization\AnalyticsUsageListResponseFixture;
+use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Notifications\AnonymousNotifiable;
+use Illuminate\Support\Facades\Notification;
+use Tests\TestCase;
+
+uses(TestCase::class);
+
+// The rows are the analytics references' examples (claude-opus-5-5, 1,284,500 input tokens, $412.80) and the guide's
+// 215,300 five-minute cache writes; the second model, the null row, the second workspace, the half cents and the hourly
+// rows are composed.
+
+/**
+ * An analytics usage row: the reference's, for the model, window and figures given.
+ *
+ * @return array<string, mixed>
+ */
+function analyticsUsageRow(?string $model = 'claude-opus-5-5', int $input = 1284500, int $output = 891000, ?int $requests = 128, string $start = '2026-09-01T00:00:00Z', int $cacheWrite = 0): array
+{
+    $row = AnalyticsUsageListResponseFixture::ATTRIBUTES['data'][0];
+    $row['group']['model'] = $model;
+    $row['starting_at'] = $start;
+    $row['usage']['uncached_input_tokens'] = $input;
+    $row['usage']['output_tokens'] = $output;
+    $row['usage']['requests'] = $requests;
+    $row['usage']['cache_creation']['ephemeral_5m_input_tokens'] = $cacheWrite;
+
+    return $row;
+}
+
+/**
+ * An analytics cost row: the reference's, for the model, workspace, window and amount (cents) given.
+ *
+ * @return array<string, mixed>
+ */
+function analyticsCostRow(string $model = 'claude-opus-5-5', string $amount = '41280.000000', int $requests = 128, string $workspace = 'wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ', string $start = '2026-09-01T00:00:00Z'): array
+{
+    $row = AnalyticsCostListResponseFixture::ATTRIBUTES['data'][0];
+    $row['group']['model'] = $model;
+    $row['group']['workspace_id'] = $workspace;
+    $row['starting_at'] = $start;
+    $row['cost']['amount'] = $amount;
+    $row['cost']['requests'] = $requests;
+
+    return $row;
+}
+
+/**
+ * Analytics rows as the fake's answer, replacing the fixture's own.
+ *
+ * @param  list<array<string, mixed>>  $rows
+ */
+function analyticsUsage(array $rows): AnalyticsUsageListResponse
+{
+    return AnalyticsUsageListResponse::fake([...AnalyticsUsageListResponseFixture::ATTRIBUTES, 'data' => $rows], strategy: OverrideStrategy::Replace);
+}
+
+/**
+ * @param  list<array<string, mixed>>  $rows
+ */
+function analyticsCost(array $rows): AnalyticsCostListResponse
+{
+    return AnalyticsCostListResponse::fake([...AnalyticsCostListResponseFixture::ATTRIBUTES, 'data' => $rows], strategy: OverrideStrategy::Replace);
+}
+
+beforeEach(function () {
+    config(['anthropic.admin_key' => 'sk-ant-admin01-key']);
+    $this->travelTo('2026-10-31 12:34:56Z');
+});
+
+test('anthropic:usage --organization sums the analytics API by model, the most first, over whole hours, with a total', function () {
+    $fake = Anthropic::fake([analyticsUsage([
+        analyticsUsageRow('claude-haiku-4-5', 1000, 500, 3),
+        analyticsUsageRow(cacheWrite: 215300),
+        analyticsUsageRow('claude-haiku-4-5', 2000, 1500, null, '2026-09-02T00:00:00Z'),
+        // code execution, say, which has no model
+        analyticsUsageRow(null, 10, 5, 1),
+    ])]);
+
+    $this->artisan('anthropic:usage', ['--organization' => true, '--days' => 7])
+        ->expectsTable(['Model', 'Requests', 'Input', 'Output', 'Cache read', 'Cache write'], [
+            ['claude-opus-5-5', '128', '1,284,500', '891,000', '3,200,000', '215,300'],
+            ['claude-haiku-4-5', '3', '3,000', '2,000', '6,400,000', '0'],
+            ['-', '1', '10', '5', '3,200,000', '0'],
+            ['Total', '132', '1,287,510', '893,005', '12,800,000', '215,300'],
+        ])
+        ->expectsOutputToContain('The figures usually lag the usage by about 4 hours')
+        ->assertSuccessful();
+
+    $fake->assertSentOn('organization', AnalyticsUsage::class, fn (string $method, array $parameters): bool => $method === 'list'
+        && $parameters === ['starting_at' => '2026-10-24T12:00:00Z', 'ending_at' => '2026-10-31T12:00:00Z', 'limit' => 1000, 'group_by' => ['model']]);
+});
+
+test('anthropic:usage --organization --by=day sums hourly buckets by their date, over the window the other views cover', function () {
+    $fake = Anthropic::fake([analyticsUsage([
+        analyticsUsageRow(start: '2026-10-30T13:00:00Z'),
+        analyticsUsageRow('claude-haiku-4-5', 1000, 500, 3, '2026-10-29T12:00:00Z'),
+        analyticsUsageRow('claude-haiku-4-5', 2000, 1500, 4, '2026-10-30T14:00:00Z'),
+    ])]);
+
+    $this->artisan('anthropic:usage', ['--organization' => true, '--by' => 'day', '--days' => 2])
+        ->expectsTable(['Day (UTC)', 'Requests', 'Input', 'Output', 'Cache read', 'Cache write'], [
+            ['2026-10-29', '3', '1,000', '500', '3,200,000', '0'],
+            ['2026-10-30', '132', '1,286,500', '892,500', '6,400,000', '0'],
+            ['Total', '135', '1,287,500', '893,000', '9,600,000', '0'],
+        ])
+        ->assertSuccessful();
+
+    $fake->assertSentOn('organization', AnalyticsUsage::class, fn (string $method, array $parameters): bool => $parameters === ['starting_at' => '2026-10-29T12:00:00Z', 'ending_at' => '2026-10-31T12:00:00Z', 'limit' => 1000, 'time_bucket_width' => '1h']);
+});
+
+test('anthropic:usage --organization refuses what the API can\'t answer, and says why a call failed in one line', function () {
+    $this->artisan('anthropic:usage', ['--organization' => true, '--by' => 'feature'])
+        ->expectsOutputToContain('With --organization, --by takes model, workspace, api_key, product or day')
+        ->assertFailed();
+
+    $this->artisan('anthropic:usage', ['--organization' => true, '--days' => 40])
+        ->expectsOutputToContain('--days a whole number from 1 to 31')
+        ->assertFailed();
+
+    config(['anthropic.admin_key' => null]);
+
+    $this->artisan('anthropic:usage', ['--organization' => true])
+        ->expectsOutputToContain('ANTHROPIC_ADMIN_KEY')
+        ->assertFailed();
+
+    // the network gone, or the API refusing: one error line, not a stack trace
+    $offline = ConnectionException::fake();
+    $refused = PermissionDeniedException::fake();
+    Anthropic::fake([$offline, $refused]);
+
+    $this->artisan('anthropic:usage', ['--organization' => true])
+        ->expectsOutputToContain($offline->getMessage())
+        ->assertFailed();
+
+    $this->artisan('anthropic:cost')
+        ->expectsOutputToContain($refused->getMessage())
+        ->assertFailed();
+});
+
+test('the window is whole UTC hours whatever the app\'s timezone', function () {
+    $timezone = date_default_timezone_get();
+    config(['app.timezone' => 'Asia/Kolkata']);
+    date_default_timezone_set('Asia/Kolkata');
+
+    try {
+        $this->travelTo('2026-10-31 18:04:56');
+        $fake = Anthropic::fake([analyticsUsage([analyticsUsageRow()])]);
+
+        $this->artisan('anthropic:usage', ['--organization' => true, '--days' => 1])->assertSuccessful();
+    } finally {
+        date_default_timezone_set($timezone);
+    }
+
+    // 18:04 in Kolkata is 12:34 UTC
+    $fake->assertSentOn('organization', AnalyticsUsage::class, fn (string $method, array $parameters): bool => $parameters['starting_at'] === '2026-10-30T12:00:00Z'
+        && $parameters['ending_at'] === '2026-10-31T12:00:00Z');
+});
+
+test('anthropic:cost sums exact cents into dollars, rounded once, by workspace, the most first, with a total', function () {
+    $fake = Anthropic::fake([analyticsCost([
+        // 8.5 cents in two rows: summed as floats, this printed $0.08
+        analyticsCostRow('claude-haiku-4-5', '1.250000', 7, 'wrkspc_staging'),
+        analyticsCostRow(),
+        analyticsCostRow('claude-haiku-4-5', '7.250000', 5, 'wrkspc_staging'),
+        // amounts as the API might shorten them: no padding, no decimals
+        analyticsCostRow('claude-haiku-4-5', '123456.5', 1, 'wrkspc_large'),
+        analyticsCostRow('claude-haiku-4-5', '12', 1, 'wrkspc_small'),
+        // two rows under half a cent each: each prints 0.00, together they're a cent
+        analyticsCostRow('claude-haiku-4-5', '0.4', 1, 'wrkspc_tiny_a'),
+        analyticsCostRow('claude-haiku-4-5', '0.4', 1, 'wrkspc_tiny_b'),
+    ])]);
+
+    $this->artisan('anthropic:cost', ['--by' => 'workspace'])
+        ->expectsTable(['Workspace', 'Requests', 'Cost (USD)'], [
+            ['wrkspc_large', '1', '1,234.57'],
+            ['wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ', '128', '412.80'],
+            ['wrkspc_small', '1', '0.12'],
+            ['wrkspc_staging', '12', '0.09'],
+            ['wrkspc_tiny_a', '1', '0.00'],
+            ['wrkspc_tiny_b', '1', '0.00'],
+            ['Total', '144', '1,647.58'],
+        ])
+        ->assertSuccessful();
+
+    $fake->assertSentOn('organization', AnalyticsCost::class, fn (string $method, array $parameters): bool => $parameters['group_by'] === ['workspace_id']
+        && $parameters['starting_at'] === '2026-10-01T12:00:00Z');
+});
+
+test('the usage digest reads the last days by model and mails tokens and cost, or gives them as an array', function () {
+    Anthropic::fake([
+        analyticsUsage([analyticsUsageRow(), analyticsUsageRow('claude-haiku-4-5', 1000, 500, 3)]),
+        analyticsCost([analyticsCostRow(), analyticsCostRow('claude-haiku-4-5', '1520.500000', 12)]),
+    ]);
+    Notification::fake();
+
+    $digest = UsageDigest::lastDays(7);
+    Notification::route('mail', 'ops@example.com')->notify($digest);
+
+    Notification::assertSentOnDemand(UsageDigest::class, function (UsageDigest $notification, array $channels, AnonymousNotifiable $notifiable): bool {
+        $lines = $notification->toMail($notifiable)->introLines;
+
+        return $channels === ['mail'] && $notifiable->routes === ['mail' => 'ops@example.com']
+            && $lines[0] === 'Over the last 7 days, the organization spent $428.01 on 131 requests.'
+            && $lines[1] === 'claude-opus-5-5: 5,375,500 tokens, $412.80'
+            && $lines[2] === 'claude-haiku-4-5: 3,201,500 tokens, $15.21';
+    });
+
+    expect($digest->toArray(new AnonymousNotifiable))->toBe([
+        'days' => 7,
+        'usage' => [
+            'claude-opus-5-5' => ['requests' => 128, 'input' => 1284500, 'output' => 891000, 'cache_read' => 3200000, 'cache_write' => 0],
+            'claude-haiku-4-5' => ['requests' => 3, 'input' => 1000, 'output' => 500, 'cache_read' => 3200000, 'cache_write' => 0],
+        ],
+        'cost' => [
+            'claude-opus-5-5' => ['requests' => 128, 'micro_cents' => 41280000000],
+            'claude-haiku-4-5' => ['requests' => 12, 'micro_cents' => 1520500000],
+        ],
+    ])->and(unserialize(serialize($digest)))->toEqual($digest);
+});
+
+test('lastDays() builds the subclass it\'s called on, for 1 to 31 days', function () {
+    Anthropic::fake([analyticsUsage([analyticsUsageRow()]), analyticsCost([analyticsCostRow()])]);
+
+    $queued = new class(0, [], []) extends UsageDigest implements ShouldQueue {};
+
+    expect($queued::lastDays(3))->toBeInstanceOf($queued::class)
+        ->and(fn () => UsageDigest::lastDays(60))->toThrow(InvalidArgumentException::class, 'A usage digest covers 1 to 31 days, not 60.');
+});

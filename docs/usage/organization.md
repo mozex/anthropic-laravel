@@ -3,7 +3,7 @@ title: Admin API
 weight: 10
 ---
 
-The Admin API manages your organization: its members, workspaces, invites, API keys and rate limits. It takes an Admin API key, which starts with `sk-ant-admin` and which only an admin can create, in the Console. Put it in `.env`:
+The Admin API manages your organization (its members, workspaces, invites, API keys and rate limits) and reports what it spends. It takes an Admin API key, which starts with `sk-ant-admin` and which only an admin can create, in the Console. Put it in `.env`:
 
 ```dotenv
 ANTHROPIC_ADMIN_KEY=sk-ant-admin...
@@ -135,6 +135,46 @@ $opus['limits']; // [['type' => 'requests_per_minute', 'value' => 4000], ...]
 
 A `model` the organization has no limits for is a 404, which throws `NotFoundException`.
 
+## Usage and cost
+
+The organization's tokens and cost, for every app and key it has, come from the Usage and Cost Analytics API. Two commands sum them over the last days (31 at most), by `model`, `workspace`, `api_key`, `product` or `day`:
+
+```bash
+php artisan anthropic:usage --organization            # tokens, the last 30 days, by model
+php artisan anthropic:usage --organization --by=day --days=7
+php artisan anthropic:cost                              # US dollars, the last 30 days, by model
+php artisan anthropic:cost --by=workspace
+```
+
+`Anthropic\Laravel\Notifications\UsageDigest` mails the same figures by model. `lastDays()` reads them when it's built, so schedule it:
+
+```php
+use Anthropic\Laravel\Notifications\UsageDigest;
+use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Facades\Schedule;
+
+Schedule::call(fn () => Notification::route('mail', 'ops@example.com')->notify(UsageDigest::lastDays(7)))
+    ->weeklyOn(1, '8:00');
+```
+
+Its figures are plain arrays, so a subclass that implements `ShouldQueue` queues it, and one whose `via()` adds `database` stores its `toArray()`; `lastDays()` builds the subclass you call it on. For anything else, read the API directly. It's in beta, and the client adds its beta header for you:
+
+```php
+use Anthropic\Laravel\Facades\Anthropic;
+
+$rows = Anthropic::organization()->analytics()->cost()->iterate([
+    'starting_at' => now()->utc()->subWeek()->startOfHour()->format('Y-m-d\TH:i:s\Z'),
+    'group_by' => ['workspace_id'],
+]);
+
+foreach ($rows as $row) {
+    $row->group->workspaceId; // 'wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ'
+    $row->cost->amount;       // '41280.000000', in cents: $412.80
+}
+```
+
+The figures usually lag the usage by about 4 hours (up to a day) and can change until about a week after the month ends. `--by=day` covers the same whole UTC hours as the other views, so its first and last days are partial. The older `usageReport()` and `costReport()` calls still work, but the analytics API replaces them.
+
 ## Other endpoints and API versions
 
 `Anthropic::organization()` covers the endpoints above. For an Admin endpoint the package has no method for yet, or to read with API version `2026-10-21` (which drops a key's top-level `workspace_id` and a rate limit's `group_type`), add a connection holding the admin key. It has `request()` and `withOptions()` like any other:
@@ -176,4 +216,4 @@ $fake->assertSentOn('organization', Users::class, 2);
 
 ---
 
-For every field and filter, see the [Admin API page in the PHP docs](https://mozex.dev/docs/anthropic-php/v1/usage/organization) or Anthropic's [Admin API](https://platform.claude.com/docs/en/manage-claude/admin-api) and [Workspaces](https://platform.claude.com/docs/en/manage-claude/workspaces) guides.
+For every field and filter, see the [Admin API page in the PHP docs](https://mozex.dev/docs/anthropic-php/v1/usage/organization) or Anthropic's [Admin API](https://platform.claude.com/docs/en/manage-claude/admin-api), [Workspaces](https://platform.claude.com/docs/en/manage-claude/workspaces) and [Usage and Cost Analytics API](https://platform.claude.com/docs/en/manage-claude/usage-cost-analytics-api) guides.

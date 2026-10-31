@@ -8,6 +8,7 @@ use Anthropic\Client;
 use Anthropic\Contracts\ClientContract;
 use Anthropic\Laravel\Commands\BatchesCommand;
 use Anthropic\Laravel\Commands\ChatCommand;
+use Anthropic\Laravel\Commands\CostCommand;
 use Anthropic\Laravel\Commands\CountTokensCommand;
 use Anthropic\Laravel\Commands\DoctorCommand;
 use Anthropic\Laravel\Commands\FilesPruneCommand;
@@ -76,6 +77,7 @@ class ServiceProvider extends BaseServiceProvider implements DeferrableProvider
                 ChatCommand::class,
                 ModelsCommand::class,
                 UsageCommand::class,
+                CostCommand::class,
                 MakeToolCommand::class,
                 FilesPruneCommand::class,
                 SkillsPushCommand::class,

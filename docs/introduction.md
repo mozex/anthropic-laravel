@@ -136,7 +136,7 @@ See [Testing](./reference/testing.md) for the full set of fake patterns and asse
 - [Skills](./usage/skills.md): Push your skills from a directory or a disk with `anthropic:skills:push`
 - [User Profiles](./usage/user-profiles.md): Attribute requests to your customers, so a restriction stays with one of them
 - [Webhooks](./usage/webhooks.md): `Route::anthropicWebhooks()` verifies each delivery and dispatches `WebhookReceived`
-- [Admin API](./usage/organization.md): Your organization's members, workspaces, invites, API keys and rate limits, with the admin key
+- [Admin API](./usage/organization.md): Your organization's members, workspaces, invites, API keys and rate limits, and what it spends, with the admin key
 - [Completions](./usage/completions.md): The deprecated Text Completions API
 - [Raw Requests](./usage/raw-requests.md): Call an endpoint the package has no method for yet
 
