@@ -3,7 +3,7 @@ title: Admin API
 weight: 10
 ---
 
-The Admin API manages your organization: its members, invites, API keys and rate limits. It takes an Admin API key, which starts with `sk-ant-admin` and which only an admin can create, in the Console. Put it in `.env`:
+The Admin API manages your organization: its members, workspaces, invites, API keys and rate limits. It takes an Admin API key, which starts with `sk-ant-admin` and which only an admin can create, in the Console. Put it in `.env`:
 
 ```dotenv
 ANTHROPIC_ADMIN_KEY=sk-ant-admin...
@@ -44,6 +44,55 @@ class RemoveFromClaudeOrganization implements ShouldQueue
 ```
 
 Invites work the same way: `invites()->create(['email' => ..., 'role' => 'developer'])` when someone joins, `invites()->delete($id)` for one still pending.
+
+## A workspace per team
+
+An organization has at most 100 workspaces by default (archived ones don't count), so this suits a handful of teams, not one per customer: for that, see [User Profiles](./user-profiles.md). A queued job gives a team a workspace of its own and keeps its ID in a nullable `anthropic_workspace_id` column. `ShouldQueueAfterCommit` waits for the transaction that created the team, so the worker finds it:
+
+```php
+use Anthropic\Laravel\Facades\Anthropic;
+use Illuminate\Contracts\Queue\ShouldQueueAfterCommit;
+use Illuminate\Foundation\Queue\Queueable;
+
+class CreateTeamWorkspace implements ShouldQueueAfterCommit
+{
+    use Queueable;
+
+    public function __construct(public Team $team) {}
+
+    public function handle(): void
+    {
+        // a job run twice skips a team that has one
+        if ($this->team->anthropic_workspace_id !== null) {
+            return;
+        }
+
+        $workspace = Anthropic::organization()->workspaces()->create(['name' => $this->team->name]);
+
+        $this->team->forceFill(['anthropic_workspace_id' => $workspace->id])->save();
+    }
+}
+```
+
+Once the job has stored the ID, the members and rate-limit calls take it first:
+
+```php
+use Anthropic\Laravel\Facades\Anthropic;
+
+$workspaces = Anthropic::organization()->workspaces();
+
+$workspaces->members()->add($team->anthropic_workspace_id, [
+    'user_id' => $userId, // the member's user_... ID: users()->list(['email' => ...]) finds it
+    'workspace_role' => 'workspace_developer',
+]);
+
+// every limit the workspace gets; without include_inherited, only its own overrides
+$limits = $workspaces->rateLimits()->list($team->anthropic_workspace_id, ['include_inherited' => true]);
+```
+
+The member has to be in the organization already, with their invite accepted. Skip organization admins: they're workspace admins everywhere, and can't be given another role.
+
+When a team is deleted, archive its workspace with `$workspaces->archive($id)`, from a queued job that takes the ID rather than the deleted model. Archiving can't be undone, and every API key created for the workspace is archived with it.
 
 ## Keys about to expire
 
@@ -127,4 +176,4 @@ $fake->assertSentOn('organization', Users::class, 2);
 
 ---
 
-For every field and filter, see the [Admin API page in the PHP docs](https://mozex.dev/docs/anthropic-php/v1/usage/organization) or Anthropic's [Admin API guide](https://platform.claude.com/docs/en/manage-claude/admin-api).
+For every field and filter, see the [Admin API page in the PHP docs](https://mozex.dev/docs/anthropic-php/v1/usage/organization) or Anthropic's [Admin API](https://platform.claude.com/docs/en/manage-claude/admin-api) and [Workspaces](https://platform.claude.com/docs/en/manage-claude/workspaces) guides.
