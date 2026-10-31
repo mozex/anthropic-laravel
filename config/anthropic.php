@@ -240,7 +240,10 @@ return [
     | merge: a connection's `beta` replaces the default's, and one that sets
     | a key or token inherits neither), and reach them with
     | Anthropic::connection('name'). The names default, organization,
-    | enterprise and compliance belong to the manager.
+    | enterprise and compliance belong to the manager. A connection with a
+    | driver of foundry, aws or google-cloud goes to that cloud platform and
+    | takes none of the top-level credentials, workspace, URL, headers or
+    | fallback models (see the Cloud Platforms docs).
     |
     | 'connections' => [
     |     'support' => ['api_key' => env('ANTHROPIC_SUPPORT_API_KEY')],

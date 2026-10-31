@@ -99,6 +99,9 @@ arch('the connection manager')
         'Anthropic\Tools\Tool',
         'Closure',
         'Illuminate\JsonSchema\Types\Type',
+        // the platform drivers
+        'Anthropic\Platforms',
+        'Anthropic\Exceptions\InvalidArgumentException',
         // Anthropic::mcpTools() and Anthropic::mcpServer()
         'Anthropic\Tools\Mcp',
         'Laravel\Mcp',
@@ -113,6 +116,7 @@ arch('the client builder')
         'Anthropic\Factory',
         'Anthropic\Laravel',
         'Anthropic\Middleware\RefusalFallbackMiddleware',
+        'Anthropic\Platforms\Platform',
         'GuzzleHttp\Client',
         'GuzzleHttp\HandlerStack',
         'Illuminate\Contracts\Container\Container',

@@ -12,6 +12,7 @@ use Anthropic\Laravel\Middleware\AddsToContext;
 use Anthropic\Laravel\Middleware\DispatchesEvents;
 use Anthropic\Laravel\Middleware\RecordsInTelescope;
 use Anthropic\Middleware\RefusalFallbackMiddleware;
+use Anthropic\Platforms\Platform;
 use GuzzleHttp\Client as GuzzleClient;
 use GuzzleHttp\HandlerStack;
 use Illuminate\Contracts\Container\Container;
@@ -35,17 +36,18 @@ class ClientBuilder
     /**
      * @param  array<array-key, mixed>  $config
      */
-    public static function make(Container $app, #[SensitiveParameter] array $config, string $connection = 'default'): Client
+    public static function make(Container $app, #[SensitiveParameter] array $config, string $connection = 'default', ?Platform $platform = null): Client
     {
         $apiKey = $config['api_key'] ?? null;
         $authToken = self::nonBlankString($config['auth_token'] ?? null);
         $baseUri = self::nonBlankString($config['base_uri'] ?? null);
 
-        if (! is_string($apiKey) && $authToken === null) {
+        // a platform brings its own credential
+        if (! is_string($apiKey) && $authToken === null && $platform === null) {
             throw ApiKeyIsMissing::create();
         }
 
-        return (new Factory)->withConfig([
+        $factory = (new Factory)->withConfig([
             'api_key' => $apiKey,
             'auth_token' => $authToken,
             'workspace_id' => $config['workspace_id'] ?? null,
@@ -59,7 +61,13 @@ class ClientBuilder
             'http_client' => self::httpClient($app, $config),
             // Applied last, so a header set here wins over the ones the keys above produce.
             'headers' => $config['headers'] ?? [],
-        ])->withStreamCompletionHandler(self::streamUsage($app, $config, $connection)(...))->make();
+        ])->withStreamCompletionHandler(self::streamUsage($app, $config, $connection)(...));
+
+        if ($platform !== null) {
+            $factory = $factory->withPlatform($platform);
+        }
+
+        return $factory->make();
     }
 
     /**

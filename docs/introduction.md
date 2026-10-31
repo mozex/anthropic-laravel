@@ -147,3 +147,4 @@ See [Testing](./reference/testing.md) for the full set of fake patterns and asse
 - [Testing](./reference/testing.md): `Anthropic::fake()`, mock responses, and assertions
 - [Using alongside laravel/ai](./reference/laravel-ai.md): One key for both, and what to reach for where
 - [Diagnostics](./reference/diagnostics.md): `anthropic:doctor`, the `about` section, and a health check that never calls the API
+- [Cloud Platforms](./reference/platforms.md): Connections to Microsoft Foundry, Claude Platform on AWS and Google Cloud

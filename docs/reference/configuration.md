@@ -242,6 +242,8 @@ $reply = Anthropic::connection('support')->messages()->create([...]);
 
 The merge is shallow: a connection's `beta` or `headers` replaces the top level's instead of adding to it. A connection that sets `api_key` or `auth_token` inherits neither, so it never sends two credentials, and one whose key is unset throws `ApiKeyIsMissing` naming it. `default`, `organization`, `enterprise` and `compliance` are the manager's own names, so `connections` can't use them.
 
+A connection with a `driver` of `foundry`, `aws` or `google-cloud` goes to that cloud platform and takes none of the top level's credentials, workspace, URL, headers or fallback models. See [Cloud Platforms](./platforms.md).
+
 A connection's client is built once, like a database connection; after changing its config at runtime, call `Anthropic::forgetConnection('support')` and the next call builds it again. Queue workers and Octane forget them between jobs and requests on their own. The default connection is the container's `ClientContract`, which stays as it was built: for a key that changes from one job to the next, use `withApiKey()` or a named connection.
 
 For a key known only at runtime, such as a tenant's, `Anthropic::withApiKey($tenant->anthropic_key)` gives a client with the default connection's settings and that key, but without its `workspace_id`: that workspace belongs to your app's key, and a key from another organization sent with it gets a 404 (`Workspace ... not found`). A tenant key that needs a workspace of its own takes it with `->withOptions(['workspace_id' => $tenant->anthropic_workspace])`. It's built on every call and never cached, so a key never outlives the job it was meant for; a batch sent through it keeps the key, encrypted, in its poll job until the batch ends.

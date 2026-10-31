@@ -5,11 +5,16 @@ declare(strict_types=1);
 namespace Anthropic\Laravel;
 
 use Anthropic\Contracts\ClientContract;
+use Anthropic\Exceptions\InvalidArgumentException as PlatformArgumentException;
 use Anthropic\Laravel\Budgets\Budget;
 use Anthropic\Laravel\Exceptions\ApiKeyIsMissing;
 use Anthropic\Laravel\Ledger\Attribution;
 use Anthropic\Laravel\Schema\Schema;
 use Anthropic\Laravel\Testing\AnthropicFake;
+use Anthropic\Platforms\Aws;
+use Anthropic\Platforms\Foundry;
+use Anthropic\Platforms\GoogleCloud;
+use Anthropic\Platforms\Platform;
 use Anthropic\Tools\Mcp\Mcp;
 use Anthropic\Tools\Mcp\McpServer;
 use Anthropic\Tools\Mcp\McpTool;
@@ -46,6 +51,11 @@ class AnthropicManager extends MultipleInstanceManager
      * The name of the connection the top-level keys configure.
      */
     public const DEFAULT = 'default';
+
+    /**
+     * The drivers that send a connection to a cloud platform.
+     */
+    public const PLATFORM_DRIVERS = ['foundry', 'aws', 'google-cloud'];
 
     /**
      * The names of the manager's own clients, which `connections` can't use.
@@ -380,6 +390,178 @@ class AnthropicManager extends MultipleInstanceManager
     }
 
     /**
+     * A connection to Claude in Microsoft Foundry: one of `api_key` (the Azure key), `auth_token` (an Entra ID token)
+     * and `token_provider`, and `resource` or `base_url`.
+     *
+     * @param  array<array-key, mixed>  $config
+     */
+    protected function createFoundryDriver(array $config): ClientContract
+    {
+        return $this->platformClient($config, fn (): Platform => new Foundry(
+            apiKey: self::configString($config, 'api_key'),
+            authToken: self::configString($config, 'auth_token'),
+            resource: self::configString($config, 'resource'),
+            baseUrl: self::configString($config, 'base_url'),
+            tokenProvider: $this->tokenProvider($config),
+        ));
+    }
+
+    /**
+     * A connection to Claude Platform on AWS: `api_key`, `workspace_id`, and `region` or `base_url`.
+     *
+     * @param  array<array-key, mixed>  $config
+     */
+    protected function createAwsDriver(array $config): ClientContract
+    {
+        return $this->platformClient($config, fn (): Platform => new Aws(
+            apiKey: self::configString($config, 'api_key'),
+            workspaceId: self::configString($config, 'workspace_id'),
+            region: self::configString($config, 'region'),
+            baseUrl: self::configString($config, 'base_url'),
+        ));
+    }
+
+    /**
+     * A connection to Claude Models on Google Cloud (Anthropic managed): `project`, `location`, `workspace_id` or
+     * `base_url`, and the token from `token_provider`, else `google/auth`'s application default credentials.
+     *
+     * @param  array<array-key, mixed>  $config
+     */
+    protected function createGoogleCloudDriver(array $config): ClientContract
+    {
+        return $this->platformClient($config, fn (): Platform => new GoogleCloud(
+            project: self::configString($config, 'project'),
+            location: self::configString($config, 'location'),
+            workspaceId: self::configString($config, 'workspace_id'),
+            baseUrl: self::configString($config, 'base_url'),
+            tokenProvider: $this->tokenProvider($config),
+        ));
+    }
+
+    /**
+     * Whether the connection's settings send it to a cloud platform.
+     *
+     * @param  array<array-key, mixed>  $config
+     */
+    public static function isPlatform(array $config): bool
+    {
+        return in_array(self::driver($config), self::PLATFORM_DRIVERS, true);
+    }
+
+    /**
+     * The platform's client, a configuration error naming the connection (the client's messages name the environment
+     * variables `fromEnvironment()` reads, which a connection never does).
+     *
+     * @param  array<array-key, mixed>  $config
+     * @param  Closure(): Platform  $build
+     */
+    private function platformClient(array $config, Closure $build): ClientContract
+    {
+        $name = is_string($config['name'] ?? null) ? $config['name'] : self::DEFAULT;
+
+        try {
+            $platform = $build();
+        } catch (PlatformArgumentException $e) {
+            throw new InvalidArgumentException("The Anthropic [{$name}] connection: {$e->getMessage()}", previous: $e);
+        }
+
+        return ClientBuilder::make($this->app, $config, $name, $platform);
+    }
+
+    /**
+     * `token_provider`: an invokable class the container builds, asked for a token on every request. A closure or a
+     * callable array can't sit in a cached config, so anything but a class name (or a container binding) throws as the
+     * connection is built, a missing class or one without `__invoke()` too.
+     *
+     * @param  array<array-key, mixed>  $config
+     * @return (Closure(): string)|null
+     */
+    private function tokenProvider(array $config): ?Closure
+    {
+        $provider = $config['token_provider'] ?? null;
+        $provider = is_string($provider) ? trim($provider) : $provider;
+
+        // blank reads as unset, as the drivers read every key
+        if ($provider === null || $provider === '') {
+            return null;
+        }
+
+        $name = is_string($config['name'] ?? null) ? $config['name'] : self::DEFAULT;
+
+        if (! is_string($provider)) {
+            throw new InvalidArgumentException("The Anthropic [{$name}] connection's token_provider is an invokable class name: a closure or a callable array can't be cached with the config.");
+        }
+
+        if (! $this->app->bound($provider) && ! (class_exists($provider) && method_exists($provider, '__invoke'))) {
+            throw new InvalidArgumentException("The Anthropic [{$name}] connection's token_provider [{$provider}] isn't an invokable class: give it an __invoke() returning the access token.");
+        }
+
+        return function () use ($provider): string {
+            $resolved = $this->app->make($provider);
+
+            if (! is_callable($resolved)) {
+                throw new InvalidArgumentException("The token_provider [{$provider}] isn't invokable: give it an __invoke() returning the access token.");
+            }
+
+            $token = $resolved();
+
+            if (! is_string($token)) {
+                throw new InvalidArgumentException("The token_provider [{$provider}] returned ".get_debug_type($token).', not an access token.');
+            }
+
+            return $token;
+        };
+    }
+
+    /**
+     * Whether a platform's connection names its credential (Google Cloud's comes from a token provider or the
+     * application default credentials, so it always has one); the doctor asks before building it.
+     *
+     * @param  array<array-key, mixed>  $config
+     */
+    public static function platformHasCredential(array $config): bool
+    {
+        $keys = match (self::driver($config)) {
+            'foundry' => ['api_key', 'auth_token', 'token_provider'],
+            'aws' => ['api_key'],
+            default => [],
+        };
+
+        if ($keys === []) {
+            return true;
+        }
+
+        foreach ($keys as $key) {
+            $value = $config[$key] ?? null;
+
+            // a blank string reads as unset, as the drivers read it; any other value is the build's to judge
+            if (is_string($value) ? trim($value) !== '' : $value !== null) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * The connection's driver in lower case, since the manager takes it in any case; blank without one.
+     *
+     * @param  array<array-key, mixed>  $config
+     */
+    private static function driver(array $config): string
+    {
+        return is_string($config['driver'] ?? null) ? strtolower($config['driver']) : '';
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $config
+     */
+    private static function configString(array $config, string $key): ?string
+    {
+        return is_string($config[$key] ?? null) && trim($config[$key]) !== '' ? trim($config[$key]) : null;
+    }
+
+    /**
      * @param  string  $method
      * @param  array<array-key, mixed>  $parameters
      */
@@ -409,8 +591,18 @@ class AnthropicManager extends MultipleInstanceManager
         $own = $name === self::DEFAULT ? [] : ($connections[$name] ?? []);
         $own = is_array($own) ? $own : [];
 
+        // a connection's driver is its own: the default is always the first-party API's
+        unset($config['driver']);
+
         if (array_key_exists('api_key', $own) || array_key_exists('auth_token', $own)) {
             unset($config['api_key'], $config['auth_token']);
+        }
+
+        // A platform's connection takes none of the first-party API's: its key, token, workspace, URL or headers (a
+        // gateway's credential among them) would go to the platform's host, and the refusal fallback's first-party
+        // models mean nothing there.
+        if (self::isPlatform($own)) {
+            unset($config['api_key'], $config['auth_token'], $config['workspace_id'], $config['base_url'], $config['base_uri'], $config['headers'], $config['fallback_models']);
         }
 
         return array_replace($config, $own);

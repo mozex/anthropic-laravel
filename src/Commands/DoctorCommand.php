@@ -59,7 +59,7 @@ class DoctorCommand extends Command
 
         if ($client !== null) {
             $this->settings($client);
-            $reachable = ! $offline && $this->api($client);
+            $reachable = ! $offline && $this->api($client, $config);
         }
 
         $this->timeouts($config);
@@ -93,9 +93,15 @@ class DoctorCommand extends Command
     {
         // An empty `ANTHROPIC_API_KEY=` line is no credential, though the default connection builds without one.
         $settings = $name === AnthropicManager::DEFAULT ? ClientBuilder::withLaravelAi($config) : $config;
+        $platform = AnthropicManager::isPlatform($config);
+        $hasCredential = $platform ? AnthropicManager::platformHasCredential($config) : ClientBuilder::hasCredential($settings);
 
-        if (! ClientBuilder::hasCredential($settings)) {
-            $message = ($name === AnthropicManager::DEFAULT ? ApiKeyIsMissing::create() : ApiKeyIsMissing::forConnection($name))->getMessage();
+        if (! $hasCredential) {
+            $message = match (true) {
+                $platform => "The Anthropic [{$name}] connection has no credential for its platform: set its api_key, or for Foundry an auth_token or a token_provider.",
+                $name === AnthropicManager::DEFAULT => ApiKeyIsMissing::create()->getMessage(),
+                default => ApiKeyIsMissing::forConnection($name)->getMessage(),
+            };
 
             if ($offline) {
                 $this->warning('Credential', $message);
@@ -117,7 +123,7 @@ class DoctorCommand extends Command
             return false;
         }
 
-        $this->passed('Credential', 'set');
+        $this->passed('Credential', $platform ? 'set (the platform checks it on the first request)' : 'set');
 
         return $client;
     }
@@ -141,10 +147,18 @@ class DoctorCommand extends Command
     }
 
     /**
-     * One call that spends no tokens: the first page of the models list.
+     * One call that spends no tokens: the first page of the models list, which Foundry doesn't serve.
+     *
+     * @param  array<array-key, mixed>  $config
      */
-    private function api(ClientContract $client): bool
+    private function api(ClientContract $client, array $config): bool
     {
+        if (is_string($config['driver'] ?? null) && strtolower($config['driver']) === 'foundry') {
+            $this->warning('API', 'not checked: Claude in Microsoft Foundry serves no Models API, the one call that spends no tokens.');
+
+            return false;
+        }
+
         try {
             $client->models()->list(['limit' => 1]);
         } catch (ErrorException $e) {
