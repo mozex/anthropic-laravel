@@ -151,6 +151,26 @@ $fake = Anthropic::fake([
 $results = $fake->sent(Messages::class)[1]->args()[0]['messages'][0]['content'];
 ```
 
+## The memory tool
+
+`Anthropic\Laravel\Tools\DiskMemoryTool` runs the [memory tool](https://platform.claude.com/docs/en/agents-and-tools/tool-use/memory-tool) on a `Storage` disk, so Claude's notes can sit on S3 as easily as on the local disk. Give each user a directory of their own:
+
+```php
+use Anthropic\Laravel\Facades\Anthropic;
+use Anthropic\Laravel\Tools\DiskMemoryTool;
+use Illuminate\Support\Facades\Storage;
+
+$memory = new DiskMemoryTool(Storage::disk('s3'), "memories/{$request->user()->id}");
+
+$reply = Anthropic::messages()->toolRunner([
+    'model' => 'claude-sonnet-5-5',
+    'max_tokens' => 1024,
+    'messages' => [['role' => 'user', 'content' => $request->input('message')]],
+], [$memory])->runUntilDone();
+```
+
+Every path Claude sends stays inside that directory: one that climbs out with `..` is refused with an error Claude reads, and `/memories` itself can't be deleted. A disk can't create a file exclusively or move one safely, so `create` and `rename` check first, which two writers at once can race. In tests, `Storage::fake('memory')` gives the tool a disk you can read back.
+
 ## Reading tool calls
 
 When Claude decides to use a tool, the response contains `tool_use` content blocks:
