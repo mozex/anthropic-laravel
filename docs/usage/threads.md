@@ -1,0 +1,80 @@
+---
+title: Message Threads
+weight: 2
+---
+
+A message thread keeps the conversation on the API's side, so each turn sends only its new messages. The thread adds the `message-threads-2026-08-12` beta itself.
+
+```php
+use Anthropic\Laravel\Facades\Anthropic;
+
+$thread = Anthropic::messages()->thread([
+    'model' => 'claude-sonnet-5-5',
+    'max_tokens' => 1024,
+    'system' => 'You help customers of '.config('app.name').'.',
+]);
+
+$thread->send(['role' => 'user', 'content' => 'My order hasn\'t arrived.']);
+$reply = $thread->send(['role' => 'user', 'content' => 'It was order 1234.']);
+```
+
+The saving comes from several turns in one process, a queued job or a tool loop, say. Every turn goes through `Anthropic::messages()`, so it lands in the usage ledger, counts against token budgets and dispatches the request events like any other call. `sendStream()` gives the package's stream, with `toEventStream()` and the rest:
+
+```php
+return $thread->sendStream(['role' => 'user', 'content' => $request->input('message')])->toEventStream();
+```
+
+The turn is in progress until that stream ends or is dropped, and its reply is recorded then.
+
+## Across requests
+
+A thread lives as long as its PHP object. To carry a conversation from one request or job to the next, keep its `parameters()`, which hold the fields and the whole history as plain arrays, and build a new thread from them. Leave `tools` out of what you cache: a `Tool` holds a closure, which no cache store can serialize. Pass the tools again instead:
+
+```php
+use Anthropic\Laravel\Facades\Anthropic;
+use Illuminate\Support\Arr;
+use Illuminate\Support\Facades\Cache;
+
+Cache::put("support-chat:{$user->id}", Arr::except($thread->parameters(), 'tools'), now()->addHour());
+
+$thread = Anthropic::messages()->thread([
+    ...Cache::get("support-chat:{$user->id}", ['model' => 'claude-sonnet-5-5', 'max_tokens' => 1024]),
+    'tools' => $tools,
+]);
+```
+
+The rebuilt thread's first turn sends that history once, as a new thread, costing what a plain `create()` would, and later turns in the same process continue from there. A streamed turn's reply is only recorded when its stream ends, which for `toEventStream()` is after your controller returns, so save it from the stream's `onEnd()` (it runs after the thread records the reply):
+
+```php
+return $thread->sendStream(['role' => 'user', 'content' => $request->input('message')])
+    ->onEnd(fn () => Cache::put("support-chat:{$user->id}", Arr::except($thread->parameters(), 'tools'), now()->addHour()))
+    ->toEventStream();
+```
+
+## What it handles for you
+
+When the API has lost the thread or it was continued elsewhere, the turn goes again as a new thread with the whole history. The API keeps the `system` prompt and `tools` a thread was created with, so a turn that would continue the thread with different ones throws a `LogicException` before anything is sent.
+
+A refusal isn't recorded, its message is taken back, and the next turn starts a new thread, as does a reply from one of your `ANTHROPIC_FALLBACK_MODELS`. Those fallback models only step in on a turn that sends the whole history: a turn continuing a thread carries just its new messages, which another model can't answer. So when a continuing turn is refused and you have fallback models, send the same message again, and it goes as a new thread the fallbacks can take:
+
+```php
+$continuing = $thread->previousMessageId() !== null;
+$reply = $thread->send($message);
+
+if ($continuing && $reply->stop_reason === 'refusal' && config('anthropic.fallback_models') !== []) {
+    $reply = $thread->send($message);
+}
+```
+
+In tests, `Anthropic::fake()` records each turn as a `create()`, or a `createStreamed()` for `sendStream()` (queue a `CreateStreamedResponse::fake()` for it), so you can assert what it sent:
+
+```php
+use Anthropic\Laravel\Facades\Anthropic;
+use Anthropic\Resources\Messages;
+
+Anthropic::assertSent(Messages::class, fn (string $method, array $parameters): bool => ($parameters['thread']['type'] ?? null) === 'continue');
+```
+
+---
+
+For forks, `append()`, `stopThreading()` and the full set of recoveries, see the [Message Threads page in the PHP docs](https://mozex.dev/docs/anthropic-php/v1/usage/threads) or the [Messages reference](https://platform.claude.com/docs/en/api/beta/messages/create).

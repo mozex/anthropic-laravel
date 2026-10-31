@@ -20,6 +20,7 @@ The Claude companion for Laravel. It puts the [Anthropic API](https://platform.c
 - Usage
   - [Messages](https://mozex.dev/docs/anthropic-laravel/v1/usage/messages)
   - [Streaming](https://mozex.dev/docs/anthropic-laravel/v1/usage/streaming)
+  - [Message Threads](https://mozex.dev/docs/anthropic-laravel/v1/usage/threads)
   - [Tool Use](https://mozex.dev/docs/anthropic-laravel/v1/usage/tool-use)
   - [Structured Output](https://mozex.dev/docs/anthropic-laravel/v1/usage/structured-output)
   - [Thinking](https://mozex.dev/docs/anthropic-laravel/v1/usage/thinking)

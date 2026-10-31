@@ -8,6 +8,7 @@ use Anthropic\Contracts\Resources\MessagesContract;
 use Anthropic\Exceptions\StructuredOutputException;
 use Anthropic\Laravel\Responses\StreamResponse;
 use Anthropic\Laravel\Schema\Schema;
+use Anthropic\Laravel\Threads\MessageThread;
 use Anthropic\Responses\Messages\CountTokensResponse;
 use Anthropic\Responses\Messages\CreateResponse;
 use Illuminate\JsonSchema\Types\Type;
@@ -62,6 +63,17 @@ class Messages implements MessagesContract
     public function trimToFit(array $parameters, int $limit): array
     {
         return $this->messages->trimToFit($parameters, $limit);
+    }
+
+    /**
+     * A conversation the API keeps between requests, so each turn sends only its new messages. Its turns go through
+     * this resource, so a streamed turn gets Laravel's stream responses and every turn the ledger and budgets.
+     *
+     * @param  array<string, mixed>  $parameters
+     */
+    public function thread(array $parameters = [], bool $continueUnthreaded = false): MessageThread
+    {
+        return new MessageThread($this, $parameters, $continueUnthreaded);
     }
 
     /**
