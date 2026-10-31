@@ -281,9 +281,9 @@ class AnthropicManager extends MultipleInstanceManager
     }
 
     /**
-     * The Admin API, with the Admin API key (`admin_key`): the organization, its members, workspaces, invites, API keys
-     * and rate limits, read as the official SDKs' `client.organization`. A raw request or a per-call API version with that key
-     * goes through a named connection holding it.
+     * The Admin API, with the Admin API key (`admin_key`): the organization, its members, workspaces, invites, API keys,
+     * rate limits, external keys, compliance settings, usage and cost, read as the official SDKs' `client.organization`.
+     * A raw request or a per-call API version with that key goes through a named connection holding it.
      */
     public function organization(): OrganizationContract
     {

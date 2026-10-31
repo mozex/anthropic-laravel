@@ -3,7 +3,7 @@ title: Admin API
 weight: 10
 ---
 
-The Admin API manages your organization (its members, workspaces, invites, API keys, rate limits, service accounts and compliance settings) and reports what it spends. It takes an Admin API key, which starts with `sk-ant-admin` and which only an admin can create, in the Console. Put it in `.env`:
+The Admin API manages your organization (its members, workspaces, invites, API keys, rate limits, service accounts, federation, customer-managed keys and compliance settings) and reports what it spends. Most of it takes an Admin API key, which starts with `sk-ant-admin` and which only an admin can create, in the Console. Service accounts and federation take an `org:admin` token instead (see [Service accounts](#service-accounts)). Put the key in `.env`:
 
 ```dotenv
 ANTHROPIC_ADMIN_KEY=sk-ant-admin...
@@ -215,6 +215,42 @@ $accounts->workspaces()->add($deployer->id, [
 
 A name is lowercase letters, digits and hyphens. `$accounts->archive($id)` stops every key the account holds, and it's a 400 while a federation rule still targets the account: archive the rule first. Under `Anthropic::fake()`, these calls are recorded on the `org-admin` connection, which has to be in the config.
 
+Federation issuers and rules take the same `org:admin` token, through the same connection: `federation()->issuers()`, `federation()->rules()`, and `rules()->workspaces()` for the workspaces a rule mints tokens in. Through the API you can only create or change rules scoped `workspace:developer` or `workspace:inference`, and can't change the issuer behind an `org:admin` rule: those take the Console. Archive a rule before the issuer or the service account it uses.
+
+## Customer-managed keys
+
+External keys need CMEK turned on for the organization, and take the admin key. `validate()` runs an encrypt and decrypt round trip that can take up to 30 seconds, as long as the default `request_timeout`, so the client could give up first. Give it more time on a connection holding the admin key, and call it from a queued job or a command rather than a web request:
+
+```php
+// config/anthropic.php
+'connections' => [
+    'admin' => ['api_key' => env('ANTHROPIC_ADMIN_KEY'), 'workspace_id' => null, 'request_timeout' => 60],
+],
+```
+
+```php
+use Anthropic\Laravel\Facades\Anthropic;
+use Illuminate\Support\Facades\Log;
+
+$keys = Anthropic::connection('admin')->organization()->externalKeys();
+
+$key = $keys->create([
+    'display_name' => 'prod-us-key',
+    'geo' => 'us',
+    'provider_config' => ['type' => 'aws', 'kms_arn' => config('services.anthropic.kms_arn')],
+]);
+
+$validation = $keys->validate($key->id);
+
+if ($validation->status === 'success') {
+    Anthropic::organization()->workspaces()->create(['name' => 'Regulated', 'external_key_id' => $key->id]);
+} else {
+    Log::warning('The external key failed validation', ['error' => $validation->error]);
+}
+```
+
+Attaching is for good: the workspace can't drop or swap the key, and the key can't be deleted while any workspace uses it, archived ones included. Delete it in your KMS and Anthropic can't recover the data it protects. Claude Platform on AWS has no `validate()`: it checks the key when a workspace attaches it.
+
 ## Compliance settings
 
 The compliance settings take the admin key:
@@ -225,14 +261,7 @@ Anthropic::organization()->complianceSettings()->retrieve()->state->type; // 'en
 
 ## Other endpoints and API versions
 
-`Anthropic::organization()` covers the endpoints above, service accounts aside. For an Admin endpoint the package has no method for yet, or to read with API version `2026-10-21` (which drops a key's top-level `workspace_id` and a rate limit's `group_type`), add a connection holding the admin key. It has `request()` and `withOptions()` like any other:
-
-```php
-// config/anthropic.php
-'connections' => [
-    'admin' => ['api_key' => env('ANTHROPIC_ADMIN_KEY'), 'workspace_id' => null],
-],
-```
+`Anthropic::organization()` covers the endpoints above, service accounts and federation aside. For an Admin endpoint the package has no method for yet, or to read with API version `2026-10-21` (which drops a key's top-level `workspace_id` and a rate limit's `group_type`), use a connection holding the admin key, such as the `admin` one under [Customer-managed keys](#customer-managed-keys). It has `request()` and `withOptions()` like any other:
 
 ```php
 $keys = Anthropic::connection('admin')
@@ -262,6 +291,8 @@ $fake = Anthropic::fake([
 $fake->assertSentOn('organization', Users::class, 2);
 ```
 
+Calls through `Anthropic::connection('admin')` are recorded on `admin`. A faked `validate()` answers the API reference's example, `failure`, unless you queue `ExternalKeyValidationResponse::fake(['status' => 'success', 'error' => null])`.
+
 ---
 
-For every field and filter, see the [Admin API page in the PHP docs](https://mozex.dev/docs/anthropic-php/v1/usage/organization) or Anthropic's [Admin API](https://platform.claude.com/docs/en/manage-claude/admin-api), [Workspaces](https://platform.claude.com/docs/en/manage-claude/workspaces), [Usage and Cost Analytics API](https://platform.claude.com/docs/en/manage-claude/usage-cost-analytics-api) and [WIF Admin API](https://platform.claude.com/docs/en/manage-claude/wif-admin-api) guides.
+For every field and filter, see the [Admin API page in the PHP docs](https://mozex.dev/docs/anthropic-php/v1/usage/organization) or Anthropic's [Admin API](https://platform.claude.com/docs/en/manage-claude/admin-api), [Workspaces](https://platform.claude.com/docs/en/manage-claude/workspaces), [Usage and Cost Analytics API](https://platform.claude.com/docs/en/manage-claude/usage-cost-analytics-api), [WIF Admin API](https://platform.claude.com/docs/en/manage-claude/wif-admin-api) and [CMEK Admin API](https://platform.claude.com/docs/en/manage-claude/cmek-admin-api) guides.
