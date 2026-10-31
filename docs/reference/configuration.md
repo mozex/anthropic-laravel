@@ -23,6 +23,7 @@ return [
         'identity_token_file' => env('ANTHROPIC_IDENTITY_TOKEN_FILE'),
         'identity_token' => env('ANTHROPIC_IDENTITY_TOKEN'),
     ],
+    'admin_key' => env('ANTHROPIC_ADMIN_KEY'),
     'request_timeout' => env('ANTHROPIC_REQUEST_TIMEOUT', 30),
     'connect_timeout' => env('ANTHROPIC_CONNECT_TIMEOUT'),
     'max_retries' => env('ANTHROPIC_MAX_RETRIES', 0),
@@ -72,6 +73,7 @@ ANTHROPIC_BETA=context-management-2025-06-27,extended-cache-ttl-2025-04-11
 | `ANTHROPIC_SERVICE_ACCOUNT_ID` | None | The service account the federated token acts as (`svac_...`) |
 | `ANTHROPIC_IDENTITY_TOKEN_FILE` | None | The absolute path of your identity provider's token |
 | `ANTHROPIC_IDENTITY_TOKEN` | None | The identity token itself, in place of the file |
+| `ANTHROPIC_ADMIN_KEY` | None | An Admin API key (`sk-ant-admin...`) for [`Anthropic::organization()`](../usage/organization.md) |
 | `ANTHROPIC_REQUEST_TIMEOUT` | `30` | HTTP request timeout in seconds |
 | `ANTHROPIC_CONNECT_TIMEOUT` | None | Seconds to wait while connecting (streamed requests ignore it) |
 | `ANTHROPIC_MAX_RETRIES` | `0` | How many times a failed request is sent again |
@@ -264,7 +266,7 @@ A connection's client is built once, like a database connection; after changing 
 
 For a key known only at runtime, such as a tenant's, `Anthropic::withApiKey($tenant->anthropic_key)` gives a client with the default connection's settings and that key, but without its `workspace_id`: that workspace belongs to your app's key, and a key from another organization sent with it gets a 404 (`Workspace ... not found`). A tenant key that needs a workspace of its own takes it with `->withOptions(['workspace_id' => $tenant->anthropic_workspace])`. It's built on every call and never cached, so a key never outlives the job it was meant for; a batch sent through it keeps the key, encrypted, in its poll job until the batch ends.
 
-`Anthropic::organization()`, `enterprise()` and `compliance()` use their own keys, which you add to the config when you need them, such as `'admin_key' => env('ANTHROPIC_ADMIN_KEY')` (`enterprise_key` and `compliance_key` work the same way). Each throws a clear error when its key is missing. They go where the default connection goes, with its base URL, headers and transport settings, but without its `workspace_id`, since these keys belong to the organization.
+`Anthropic::organization()`, `enterprise()` and `compliance()` use their own keys: `admin_key` (`ANTHROPIC_ADMIN_KEY`, in the published config), and `enterprise_key` and `compliance_key`, which you add to the config when you need them, such as `'enterprise_key' => env('ANTHROPIC_ENTERPRISE_KEY')`. Each throws a clear error when its key is missing. They go where the default connection goes, with its base URL, headers and transport settings, but without its `workspace_id`, since these keys belong to the organization. `Anthropic::organization()` is the [Admin API](../usage/organization.md) itself (`Anthropic::organization()->users()->list()`).
 
 `Anthropic::fake()` answers every connection, `withApiKey()` included, and records which one each call used (a `withApiKey()` call counts as `default`):
 
@@ -331,7 +333,7 @@ A few things to know before you set it:
 
 ## Upgrading an older config file
 
-A `config/anthropic.php` published by an earlier release lacks the newer keys (`auth_token`, `workspace_id`, `profile`, `federation`, `connect_timeout`, `max_retries`, `middleware`, `fallback_models`, `http` and its `telescope` and `nightwatch` switches, `context`, `ledger`, `conversations`, `webhooks`, `headers`, `connections`, `api_version`, `base_url`), and the package doesn't merge its defaults into your file, so their variables do nothing until you add the keys. Copy them from the config block above, or run `php artisan anthropic:install` again: it names the keys your published file is missing and adds the `.env` lines you don't have yet.
+A `config/anthropic.php` published by an earlier release lacks the newer keys (`auth_token`, `workspace_id`, `profile`, `federation`, `admin_key`, `connect_timeout`, `max_retries`, `middleware`, `fallback_models`, `http` and its `telescope` and `nightwatch` switches, `context`, `ledger`, `conversations`, `webhooks`, `headers`, `connections`, `api_version`, `base_url`), and the package doesn't merge its defaults into your file, so their variables do nothing until you add the keys. Copy them from the config block above, or run `php artisan anthropic:install` again: it names the keys your published file is missing and adds the `.env` lines you don't have yet.
 
 ## Beta features
 

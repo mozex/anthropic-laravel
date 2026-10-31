@@ -14,9 +14,11 @@ use Anthropic\Laravel\Resources\Models as LaravelModels;
 use Anthropic\Laravel\ServiceProvider;
 use Anthropic\Laravel\Testing\AnthropicFake;
 use Anthropic\Resources\Messages;
-use Anthropic\Resources\Models;
+use Anthropic\Resources\Organization;
 use Anthropic\Responses\Messages\CreateResponse;
 use Anthropic\Responses\Models\RetrieveResponse;
+use Anthropic\Responses\Organization\OrganizationResponse;
+use Anthropic\Responses\Organization\UserListResponse;
 use Illuminate\Config\Repository;
 use Illuminate\Container\Container;
 use Illuminate\Events\EventServiceProvider;
@@ -33,22 +35,30 @@ use Tests\TestCase;
 uses(TestCase::class);
 
 /**
+ * The transporter of a client, a connection or a resource, such as `Anthropic::organization()`.
+ */
+function managerTransporter(object $client): object
+{
+    $client = $client instanceof Connection ? $client->client() : $client;
+
+    return (new ReflectionProperty($client, 'transporter'))->getValue($client);
+}
+
+/**
  * The headers a resolved client sends.
  *
  * @return array<string, string>
  */
-function managerHeaders(ClientContract $client): array
+function managerHeaders(object $client): array
 {
-    $client = $client instanceof Connection ? $client->client() : $client;
-    $transporter = (new ReflectionProperty($client, 'transporter'))->getValue($client);
+    $transporter = managerTransporter($client);
 
     return (new ReflectionProperty($transporter, 'headers'))->getValue($transporter)->toArray();
 }
 
-function managerBaseUri(ClientContract $client): string
+function managerBaseUri(object $client): string
 {
-    $client = $client instanceof Connection ? $client->client() : $client;
-    $transporter = (new ReflectionProperty($client, 'transporter'))->getValue($client);
+    $transporter = managerTransporter($client);
 
     return (new ReflectionProperty($transporter, 'baseUri'))->getValue($transporter)->toString();
 }
@@ -200,7 +210,33 @@ test('the organization, enterprise and compliance clients use their own keys, co
         ->and(managerHeaders(Anthropic::enterprise()))->toMatchArray(['x-api-key' => 'sk-ant-enterprise'])
         ->and(managerHeaders(Anthropic::compliance()))->toMatchArray(['Authorization' => 'Bearer sk-ant-compliance'])
         ->and(managerHeaders(Anthropic::compliance()))->not->toHaveKey('x-api-key')
-        ->and(Anthropic::organization())->toBe(Anthropic::organization());
+        // the Admin API resource of one client, kept
+        ->and(Anthropic::organization())->toBeInstanceOf(Organization::class)
+        ->and(managerTransporter(Anthropic::organization()))->toBe(managerTransporter(Anthropic::organization()));
+});
+
+test('the Admin API goes out with the admin key and no workspace, its members found by email', function () {
+    config(['anthropic.admin_key' => 'sk-ant-admin01-key', 'anthropic.http.laravel_client' => true]);
+    Http::fake(['*' => Http::response(UserListResponse::fake()->toArray())]);
+
+    $page = Anthropic::organization()->users()->list(['email' => 'user@emaildomain.com']);
+
+    expect($page->data[0]->email)->toBe('user@emaildomain.com');
+    Http::assertSent(fn (Request $request): bool => $request->method() === 'GET'
+        && $request->url() === 'https://api.anthropic.com/v1/organizations/users?email=user%40emaildomain.com'
+        && $request->header('x-api-key') === ['sk-ant-admin01-key']
+        && ! $request->hasHeader('anthropic-workspace-id'));
+});
+
+test('a named connection holding the admin key sends no inherited workspace, and takes a per-call API version', function () {
+    config(['anthropic.http.laravel_client' => true, 'anthropic.connections.admin' => ['api_key' => 'sk-ant-admin01-key', 'workspace_id' => null]]);
+    Http::fake(['*' => Http::response(UserListResponse::fake()->toArray())]);
+
+    Anthropic::connection('admin')->withOptions(['api_version' => '2026-10-21'])->organization()->users()->list();
+
+    Http::assertSent(fn (Request $request): bool => $request->header('x-api-key') === ['sk-ant-admin01-key']
+        && $request->header('anthropic-version') === ['2026-10-21']
+        && ! $request->hasHeader('anthropic-workspace-id'));
 });
 
 test('a manager-only connection without its key throws, naming the variable', function () {
@@ -208,11 +244,11 @@ test('a manager-only connection without its key throws, naming the variable', fu
 });
 
 test('one fake answers every connection and a type-hinted manager, recording which connection each call used', function () {
-    $fake = Anthropic::fake([CreateResponse::fake(), CreateResponse::fake(), RetrieveResponse::fake(), CreateResponse::fake(), CreateResponse::fake()]);
+    $fake = Anthropic::fake([CreateResponse::fake(), CreateResponse::fake(), OrganizationResponse::fake(), CreateResponse::fake(), CreateResponse::fake()]);
 
     Anthropic::messages()->create(['model' => 'claude-opus-5-5']);
     Anthropic::connection('support')->messages()->create(['model' => 'claude-opus-5-5']);
-    Anthropic::organization()->models()->retrieve('claude-opus-5-5');
+    Anthropic::organization()->retrieve();
     app(AnthropicManager::class)->withApiKey('sk-ant-tenant')->messages()->create(['model' => 'claude-opus-5-5']);
     // code that type-hints the client gets the fake itself
     app(ClientContract::class)->messages()->create(['model' => 'claude-opus-5-5']);
@@ -220,7 +256,7 @@ test('one fake answers every connection and a type-hinted manager, recording whi
     $fake->assertSent(Messages::class, 4);
     $fake->assertSentOn('default', Messages::class, 3);
     $fake->assertSentOn('support', Messages::class, 1);
-    $fake->assertSentOn('organization', Models::class);
+    $fake->assertSentOn('organization', Organization::class);
     $fake->assertNotSentOn('organization', Messages::class);
 
     // the inherited instance() answers from the fake too
@@ -292,13 +328,13 @@ test('an app\'s extend() of the client contract reaches the facade', function ()
 test("cached connections are forgotten between a worker's jobs and Octane's requests", function (Closure $tick) {
     config(['anthropic.admin_key' => 'sk-ant-admin01-key']);
     $support = Anthropic::connection('support');
-    $organization = Anthropic::organization();
+    $organizationTransporter = managerTransporter(Anthropic::organization());
     $default = Anthropic::connection();
 
     $tick();
 
     expect(Anthropic::connection('support'))->not->toBe($support)
-        ->and(Anthropic::organization())->not->toBe($organization)
+        ->and(managerTransporter(Anthropic::organization()))->not->toBe($organizationTransporter)
         // the default connection is the container's binding, kept as it was resolved
         ->and(Anthropic::connection()->client())->toBe($default->client());
 })->with([

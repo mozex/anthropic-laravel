@@ -70,6 +70,19 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Admin API Key
+    |--------------------------------------------------------------------------
+    |
+    | An Admin API key (`sk-ant-admin...`) for the organization's own
+    | endpoints, through `Anthropic::organization()`: its members, invites,
+    | API keys and rate limits. Only an admin can create one, in the
+    | Console. It authenticates nothing else.
+    */
+
+    'admin_key' => env('ANTHROPIC_ADMIN_KEY'),
+
+    /*
+    |--------------------------------------------------------------------------
     | Request Timeout
     |--------------------------------------------------------------------------
     |

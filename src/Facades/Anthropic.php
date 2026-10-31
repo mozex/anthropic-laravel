@@ -39,7 +39,7 @@ use Throwable;
  * @method static list<\Anthropic\Tools\Mcp\McpTool> mcpTools(\Laravel\Mcp\Client|string $client, array<string, mixed> $options = [])
  * @method static \Anthropic\Tools\Mcp\McpServer mcpServer(string $server, ?string $token = null, ?string $name = null)
  * @method static \Anthropic\Laravel\AnthropicManager for(?\Illuminate\Database\Eloquent\Model $billable, ?string $feature = null)
- * @method static \Anthropic\Contracts\ClientContract organization()
+ * @method static \Anthropic\Contracts\Resources\OrganizationContract organization()
  * @method static \Anthropic\Contracts\ClientContract enterprise()
  * @method static \Anthropic\Contracts\ClientContract compliance()
  * @method static \Anthropic\Laravel\AnthropicManager extend(string $name, \Closure $callback)

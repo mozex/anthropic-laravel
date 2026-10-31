@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Anthropic\Laravel;
 
 use Anthropic\Contracts\ClientContract;
+use Anthropic\Contracts\Resources\OrganizationContract;
 use Anthropic\Exceptions\InvalidArgumentException as PlatformArgumentException;
 use Anthropic\Laravel\Budgets\Budget;
 use Anthropic\Laravel\Exceptions\ApiKeyIsMissing;
@@ -280,11 +281,13 @@ class AnthropicManager extends MultipleInstanceManager
     }
 
     /**
-     * The client of the Admin API key (`admin_key`), for the organization's own endpoints.
+     * The Admin API, with the Admin API key (`admin_key`): the organization, its members, invites, API keys and rate
+     * limits, read as the official SDKs' `client.organization`. A raw request or a per-call API version with that key
+     * goes through a named connection holding it.
      */
-    public function organization(): ClientContract
+    public function organization(): OrganizationContract
     {
-        return $this->keyed('organization', 'admin_key', 'ANTHROPIC_ADMIN_KEY', bearer: false);
+        return $this->keyed('organization', 'admin_key', 'ANTHROPIC_ADMIN_KEY', bearer: false)->organization();
     }
 
     /**

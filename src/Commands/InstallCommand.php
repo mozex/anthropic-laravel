@@ -40,6 +40,7 @@ class InstallCommand extends Command
         'ANTHROPIC_HTTP_NIGHTWATCH' => '# ANTHROPIC_HTTP_NIGHTWATCH=',
         'ANTHROPIC_CONTEXT' => '# ANTHROPIC_CONTEXT=',
         'ANTHROPIC_LEDGER' => '# ANTHROPIC_LEDGER=',
+        'ANTHROPIC_ADMIN_KEY' => '# ANTHROPIC_ADMIN_KEY=',
     ];
 
     protected $signature = 'anthropic:install';

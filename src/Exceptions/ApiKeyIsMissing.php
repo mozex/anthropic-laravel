@@ -52,6 +52,6 @@ class ApiKeyIsMissing extends InvalidArgumentException
      */
     public static function forKey(string $key, string $env): self
     {
-        return new self("The Anthropic [{$key}] is missing. Add '{$key}' => env('{$env}') to config/anthropic.php and set {$env} in your .env file.");
+        return new self("The Anthropic [{$key}] is missing. Set {$env} in your .env file, and add '{$key}' => env('{$env}') to config/anthropic.php if it lacks the line.");
     }
 }

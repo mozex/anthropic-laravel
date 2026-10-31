@@ -1,5 +1,29 @@
 # Upgrading
 
+## To 1.21.0
+
+This release requires `mozex/anthropic-php` 1.21. Read its [upgrade notes](https://github.com/mozex/anthropic-php/blob/main/UPGRADING.md#to-1210) as well.
+
+### Anthropic::organization() Returns The Admin API
+
+**Likelihood Of Impact: Low**
+
+`Anthropic::organization()` returns the admin key's Admin API resource, `Anthropic\Contracts\Resources\OrganizationContract`, instead of a client: `Anthropic::organization()->users()->list()`, as the official SDKs read. Code that called `request()`, `withOptions()` or another client method on it moves to a named connection holding the admin key:
+
+```php
+'connections' => [
+    'admin' => ['api_key' => env('ANTHROPIC_ADMIN_KEY'), 'workspace_id' => null],
+],
+```
+
+`Anthropic::connection('admin')->request('GET', 'organizations/users')` then works as before. A `Connection` subclass that declares `organization()` with another signature no longer loads.
+
+### The Config Gains admin_key
+
+**Likelihood Of Impact: Low**
+
+The published config reads `ANTHROPIC_ADMIN_KEY` as `admin_key`. A config you published earlier lacks it unless you added it yourself, and the variable does nothing until you add the line; `php artisan anthropic:install` names it among the keys your file lacks.
+
 ## To 1.19.0
 
 This release requires `mozex/anthropic-php` 1.19. Read its [upgrade notes](https://github.com/mozex/anthropic-php/blob/main/UPGRADING.md#to-1190) as well.

@@ -90,6 +90,7 @@ arch('the connection manager')
     ->expect('Anthropic\Laravel\AnthropicManager')
     ->toOnlyUse([
         'Anthropic\Contracts\ClientContract',
+        'Anthropic\Contracts\Resources\OrganizationContract',
         'Anthropic\Laravel',
         'Illuminate\Support\MultipleInstanceManager',
         'Illuminate\Support\Traits\Macroable',

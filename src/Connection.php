@@ -8,6 +8,7 @@ use Anthropic\Client;
 use Anthropic\Contracts\ClientContract;
 use Anthropic\Contracts\Resources\BatchesContract;
 use Anthropic\Contracts\Resources\CompletionsContract;
+use Anthropic\Contracts\Resources\OrganizationContract;
 use Anthropic\Contracts\Resources\UserProfilesContract;
 use Anthropic\Laravel\Batches\PendingBatch;
 use Anthropic\Laravel\Resources\Files;
@@ -122,6 +123,11 @@ class Connection implements ClientContract
     public function userProfiles(): UserProfilesContract
     {
         return $this->client->userProfiles();
+    }
+
+    public function organization(): OrganizationContract
+    {
+        return $this->client->organization();
     }
 
     /**
