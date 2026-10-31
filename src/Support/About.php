@@ -34,7 +34,7 @@ class About
             'Version' => self::version('mozex/anthropic-laravel'),
             'Client version' => self::version('mozex/anthropic-php'),
             'Credential' => match (true) {
-                ClientBuilder::hasCredential($config) => is_string($config['api_key'] ?? null) && trim($config['api_key']) !== '' ? 'API key' : 'auth token',
+                ClientBuilder::hasCredential($config) => (string) ClientBuilder::credentialKind($config),
                 ClientBuilder::hasCredential(ClientBuilder::withLaravelAi($config)) => 'laravel/ai\'s key',
                 default => '<fg=yellow;options=bold>MISSING</>',
             },

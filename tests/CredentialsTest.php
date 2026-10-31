@@ -1,0 +1,495 @@
+<?php
+
+declare(strict_types=1);
+
+use Anthropic\Contracts\ClientContract;
+use Anthropic\Contracts\TokenProviderContract;
+use Anthropic\Exceptions\InvalidArgumentException as ClientArgumentException;
+use Anthropic\Laravel\ClientBuilder;
+use Anthropic\Laravel\Exceptions\ApiKeyIsMissing;
+use Anthropic\Laravel\Facades\Anthropic;
+use Anthropic\Laravel\Support\About;
+use Anthropic\Laravel\Support\CachedTokens;
+use Anthropic\Responses\Messages\CreateResponse;
+use Anthropic\ValueObjects\AccessToken;
+use GuzzleHttp\Client as GuzzleClient;
+use GuzzleHttp\Exception\ConnectException;
+use GuzzleHttp\Handler\MockHandler;
+use GuzzleHttp\HandlerStack;
+use GuzzleHttp\Middleware;
+use GuzzleHttp\Psr7\Request as GuzzleRequest;
+use GuzzleHttp\Psr7\Response;
+use Illuminate\Cache\ArrayStore;
+use Illuminate\Cache\Events\KeyWritten;
+use Illuminate\Contracts\Cache\Lock;
+use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Sleep;
+use Tests\TestCase;
+
+uses(TestCase::class);
+
+// The rule, service account, workspace, organization, identity token and access token are the workload identity
+// federation reference's examples, their trailing dots dropped; the expiry is composed.
+
+/**
+ * Binds a mock client for the token exchanges, answering with the reference's token, and keeps what it was sent.
+ *
+ * @param  array<int, array<string, mixed>>  $exchanges
+ */
+function bindExchange(array &$exchanges, int $answers = 1): void
+{
+    bindExchanges($exchanges, ...array_map(fn () => exchangeAnswer(), range(1, $answers)));
+}
+
+/**
+ * Binds a mock client for the token exchanges, answering in turn, and keeps what it was sent.
+ *
+ * @param  array<int, array<string, mixed>>  $exchanges
+ */
+function bindExchanges(array &$exchanges, Response|Throwable ...$answers): void
+{
+    $stack = HandlerStack::create(new MockHandler($answers));
+    $stack->push(Middleware::history($exchanges));
+
+    app()->instance(ClientBuilder::EXCHANGE_HTTP_CLIENT, new GuzzleClient(['handler' => $stack]));
+}
+
+/**
+ * The token endpoint's answer.
+ */
+function exchangeAnswer(string $token = 'sk-ant-oat01-', int $expiresIn = 3600): Response
+{
+    return new Response(200, ['Content-Type' => 'application/json'], json_encode(['access_token' => $token, 'token_type' => 'Bearer', 'expires_in' => $expiresIn]));
+}
+
+/**
+ * A profile directory of its own with the files given, removed after the test.
+ *
+ * @param  array<string, string>  $files
+ */
+function profileDirectory(array $files): string
+{
+    $directory = sys_get_temp_dir().'/anthropic-laravel-profiles-'.bin2hex(random_bytes(6));
+
+    foreach ($files as $path => $contents) {
+        is_dir(dirname("{$directory}/{$path}")) || mkdir(dirname("{$directory}/{$path}"), 0777, true);
+        file_put_contents("{$directory}/{$path}", $contents);
+    }
+
+    $GLOBALS['anthropicProfileDirectories'][] = $directory;
+
+    return $directory;
+}
+
+/**
+ * The Authorization header of every request the fake recorded.
+ *
+ * @return list<string>
+ */
+function sentTokens(): array
+{
+    return Http::recorded()->map(fn (array $pair): string => $pair[0]->header('Authorization')[0] ?? '')->values()->all();
+}
+
+/**
+ * The Messages call every test sends.
+ *
+ * @return array<string, mixed>
+ */
+function credentialsCall(): array
+{
+    return ['model' => 'claude-opus-5-5', 'max_tokens' => 1024, 'messages' => [['role' => 'user', 'content' => 'Hello, Claude']]];
+}
+
+/**
+ * A token provider counting its calls, its n-th token `sk-ant-oat01-n`.
+ */
+function countingTokens(): TokenProviderContract
+{
+    return new class implements TokenProviderContract
+    {
+        public int $calls = 0;
+
+        public function fetchToken(): AccessToken
+        {
+            $this->calls++;
+
+            return new AccessToken("sk-ant-oat01-{$this->calls}", time() + 600);
+        }
+    };
+}
+
+/**
+ * The provider's tokens kept in the array store, as each process sharing the store keeps them.
+ */
+function storedTokens(TokenProviderContract $provider): CachedTokens
+{
+    return new CachedTokens($provider, Cache::store('array'), fn () => app('encrypter'), 'anthropic:token:test');
+}
+
+afterEach(function () {
+    foreach ($GLOBALS['anthropicProfileDirectories'] ?? [] as $directory) {
+        foreach (['configs', 'credentials'] as $folder) {
+            array_map(unlink(...), glob("{$directory}/{$folder}/*") ?: []);
+            @rmdir("{$directory}/{$folder}");
+        }
+
+        @rmdir($directory);
+    }
+
+    $GLOBALS['anthropicProfileDirectories'] = [];
+});
+
+beforeEach(function () {
+    config([
+        // the token is kept in the cache, encrypted
+        'app.key' => 'base64:'.base64_encode(str_repeat('k', 32)),
+        'anthropic.api_key' => null,
+        'anthropic.workspace_id' => 'wrkspc_',
+        'anthropic.http.laravel_client' => true,
+        'anthropic.federation' => [
+            'rule_id' => 'fdrl_',
+            'organization_id' => '00000000-0000-0000-0000-000000000000',
+            'service_account_id' => 'svac_',
+            'identity_token' => 'eyJhbGciOiJSUzI1NiIs',
+        ],
+    ]);
+});
+
+test('workload identity federation authenticates the client, the exchange kept off Laravel\'s HTTP client', function () {
+    $exchanges = [];
+    bindExchange($exchanges);
+    Event::fake();
+    Http::fake(['*' => Http::response(CreateResponse::fake()->toArray())]);
+
+    Anthropic::messages()->create(credentialsCall());
+    Anthropic::messages()->create(credentialsCall());
+
+    $exchange = json_decode((string) $exchanges[0]['request']->getBody(), true);
+
+    expect($exchanges)->toHaveCount(1)
+        ->and($exchange)->toBe([
+            'grant_type' => 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+            'assertion' => 'eyJhbGciOiJSUzI1NiIs',
+            'federation_rule_id' => 'fdrl_',
+            'organization_id' => '00000000-0000-0000-0000-000000000000',
+            'service_account_id' => 'svac_',
+            'workspace_id' => 'wrkspc_',
+        ]);
+
+    // only the two API calls went through Laravel's client, with the minted token and not the workspace header
+    Http::assertSentCount(2);
+    Http::assertSent(fn (Request $request): bool => $request->header('Authorization') === ['Bearer sk-ant-oat01-']
+        && str_contains($request->header('anthropic-beta')[0] ?? '', 'oauth-2025-04-20')
+        && ! $request->hasHeader('anthropic-workspace-id'));
+    Http::assertNotSent(fn (Request $request): bool => str_contains($request->url(), 'oauth/token'));
+});
+
+test('federation wins over laravel/ai\'s key, and over an empty key line', function () {
+    $exchanges = [];
+    bindExchange($exchanges);
+    // the empty line `anthropic:install` writes
+    config(['anthropic.api_key' => '', 'ai.providers.anthropic.key' => 'sk-ant-laravel-ai']);
+    Http::fake(['*' => Http::response(CreateResponse::fake()->toArray())]);
+
+    Anthropic::messages()->create(credentialsCall());
+
+    Http::assertSent(fn (Request $request): bool => $request->header('Authorization') === ['Bearer sk-ant-oat01-'] && ! $request->hasHeader('x-api-key'));
+    expect($exchanges)->toHaveCount(1);
+});
+
+test('a key wins over federation', function () {
+    $exchanges = [];
+    bindExchange($exchanges);
+    config(['anthropic.api_key' => 'sk-ant-key']);
+    Http::fake(['*' => Http::response(CreateResponse::fake()->toArray())]);
+
+    Anthropic::messages()->create(credentialsCall());
+
+    Http::assertSent(fn (Request $request): bool => $request->header('x-api-key') === ['sk-ant-key'] && ! $request->hasHeader('Authorization'));
+    expect($exchanges)->toBe([]);
+});
+
+test('a named connection with a credential of its own takes none of the top level\'s', function () {
+    $exchanges = [];
+    bindExchange($exchanges);
+    config([
+        'anthropic.api_key' => 'sk-ant-key',
+        'anthropic.connections.wif' => ['federation' => config('anthropic.federation')],
+        'anthropic.federation' => [],
+    ]);
+    Http::fake(['*' => Http::response(CreateResponse::fake()->toArray())]);
+
+    // the top-level key would win over the connection's federation if the connection inherited it
+    Anthropic::connection('wif')->messages()->create(credentialsCall());
+
+    Http::assertSent(fn (Request $request): bool => $request->header('Authorization') === ['Bearer sk-ant-oat01-'] && ! $request->hasHeader('x-api-key'));
+    expect($exchanges)->toHaveCount(1);
+});
+
+test('the token is kept in the cache, so a connection built again exchanges no more', function () {
+    $exchanges = [];
+    bindExchange($exchanges, 2);
+    config(['anthropic.connections.wif' => ['federation' => config('anthropic.federation')]]);
+    Http::fake(['*' => Http::response(CreateResponse::fake()->toArray())]);
+
+    Anthropic::connection('wif')->messages()->create(credentialsCall());
+    // a queue worker forgets its named connections between jobs
+    Anthropic::forgetConnection('wif');
+    Anthropic::connection('wif')->messages()->create(credentialsCall());
+
+    expect($exchanges)->toHaveCount(1);
+});
+
+test('a 401 drops the kept token everywhere and sends once more with a fresh one', function (bool $encrypted) {
+    $exchanges = [];
+    bindExchanges($exchanges, exchangeAnswer('sk-ant-oat01-first'), exchangeAnswer('sk-ant-oat01-second'));
+    $encrypted || config(['app.key' => null]);
+    Event::fake([KeyWritten::class]);
+    Http::fake(['*' => Http::sequence()
+        ->push(['type' => 'error', 'error' => ['type' => 'authentication_error', 'message' => 'invalid x-api-key']], 401)
+        ->push(CreateResponse::fake()->toArray())]);
+
+    Anthropic::messages()->create(credentialsCall());
+
+    expect(sentTokens())->toBe(['Bearer sk-ant-oat01-first', 'Bearer sk-ant-oat01-second'])
+        ->and($exchanges)->toHaveCount(2)
+        ->and(Event::dispatched(KeyWritten::class, fn (KeyWritten $event): bool => str_starts_with($event->key, 'anthropic:token:'))->count())->toBe($encrypted ? 2 : 0);
+})->with(['in the app\'s cache' => true, 'in the process, without APP_KEY' => false]);
+
+test('a token in the cache serves a new process past its advisory point while the endpoint is out of reach', function () {
+    $exchanges = [];
+    $refused = new ConnectException('Connection refused', new GuzzleRequest('POST', 'https://api.anthropic.com/v1/oauth/token'));
+    bindExchanges($exchanges, exchangeAnswer('sk-ant-oat01-first', 600), $refused, exchangeAnswer('sk-ant-oat01-second'));
+    config(['anthropic.connections.wif' => ['federation' => config('anthropic.federation')]]);
+    Http::fake(['*' => Http::response(CreateResponse::fake()->toArray())]);
+
+    Anthropic::connection('wif')->messages()->create(credentialsCall());
+    // two minutes before it expires: another process, the endpoint out of reach
+    $this->travel(500)->seconds();
+    Anthropic::forgetConnection('wif');
+    Anthropic::connection('wif')->messages()->create(credentialsCall());
+    // another process within 10 seconds doesn't try again
+    $this->travel(5)->seconds();
+    Anthropic::forgetConnection('wif');
+    Anthropic::connection('wif')->messages()->create(credentialsCall());
+    $tried = count($exchanges);
+    // one after does
+    $this->travel(10)->seconds();
+    Anthropic::forgetConnection('wif');
+    Anthropic::connection('wif')->messages()->create(credentialsCall());
+
+    expect(sentTokens())->toBe(['Bearer sk-ant-oat01-first', 'Bearer sk-ant-oat01-first', 'Bearer sk-ant-oat01-first', 'Bearer sk-ant-oat01-second'])
+        ->and($tried)->toBe(2)
+        ->and($exchanges)->toHaveCount(3);
+});
+
+test('while another process refreshes the token, the one in the cache goes on', function () {
+    $provider = countingTokens();
+
+    storedTokens($provider)->fetchToken();
+    $this->travel(500)->seconds();
+    $lock = Cache::store('array')->lock('anthropic:token:test:refresh', 30);
+    $lock->get();
+    $held = storedTokens($provider)->fetchToken()->token();
+    $lock->release();
+    $refreshed = storedTokens($provider)->fetchToken()->token();
+    $kept = storedTokens($provider)->fetchToken()->token();
+
+    expect([$held, $refreshed, $kept, $provider->calls])->toBe(['sk-ant-oat01-1', 'sk-ant-oat01-2', 'sk-ant-oat01-2', 2])
+        // and let go of the lock
+        ->and(Cache::store('array')->lock('anthropic:token:test:refresh', 30)->get())->toBeTrue();
+});
+
+test('a process without a token waits for another one\'s exchange and takes its token', function () {
+    Sleep::fake(syncWithCarbon: true);
+    $tokens = fn (string $name): TokenProviderContract => new class($name) implements TokenProviderContract
+    {
+        public int $calls = 0;
+
+        public function __construct(private readonly string $name) {}
+
+        public function fetchToken(): AccessToken
+        {
+            $this->calls++;
+
+            return new AccessToken("sk-ant-oat01-{$this->name}", time() + 600);
+        }
+    };
+    $ours = $tokens('ours');
+    $theirs = $tokens('theirs');
+    $held = Cache::store('array')->lock('anthropic:token:test:refresh', 30);
+    $held->get();
+    // the other process finishes its exchange while this one waits
+    Sleep::whenFakingSleep(function () use (&$held, $theirs): void {
+        if ($held !== null) {
+            $held->release();
+            $held = null;
+            storedTokens($theirs)->fetchToken();
+        }
+    });
+
+    $token = storedTokens($ours)->fetchToken();
+
+    expect($token->token())->toBe('sk-ant-oat01-theirs')
+        ->and([$ours->calls, $theirs->calls])->toBe([0, 1])
+        ->and(Cache::store('array')->lock('anthropic:token:test:refresh', 30)->get())->toBeTrue();
+});
+
+test('a 401 forgets the stored token only when it\'s the one refused', function () {
+    $provider = countingTokens();
+    $refusing = storedTokens($provider);
+    $refusing->fetchToken();
+    // another process refreshed past its advisory point before this one's 401
+    $this->travel(500)->seconds();
+    storedTokens($provider)->fetchToken();
+    $refusing->invalidate();
+
+    expect($refusing->fetchToken()->token())->toBe('sk-ant-oat01-2')
+        ->and($provider->calls)->toBe(2);
+});
+
+test('a cache store that keeps nothing leaves the token in the process', function () {
+    $exchanges = [];
+    bindExchange($exchanges);
+    config(['cache.stores.nothing' => ['driver' => 'null'], 'cache.default' => 'nothing']);
+    Http::fake(['*' => Http::response(CreateResponse::fake()->toArray())]);
+
+    Anthropic::messages()->create(credentialsCall());
+    Anthropic::messages()->create(credentialsCall());
+
+    expect($exchanges)->toHaveCount(1);
+});
+
+test('a login profile\'s token stays in its credentials file, and the connection names its workspace', function () {
+    $directory = profileDirectory([
+        'configs/ci.json' => json_encode(['authentication' => ['type' => 'user_oauth']]),
+        'credentials/ci.json' => json_encode(['access_token' => 'sk-ant-oat01-first', 'expires_at' => time() + 3600]),
+    ]);
+    config(['anthropic.connections.ci' => ['profile' => 'ci', 'profile_directory' => $directory, 'workspace_id' => 'wrkspc_ci']]);
+    Http::fake(['*' => Http::response(CreateResponse::fake()->toArray())]);
+
+    Anthropic::connection('ci')->messages()->create(credentialsCall());
+    // `ant auth login` again
+    file_put_contents("{$directory}/credentials/ci.json", json_encode(['access_token' => 'sk-ant-oat01-second', 'expires_at' => time() + 3600]));
+    Anthropic::forgetConnection('ci');
+    Anthropic::connection('ci')->messages()->create(credentialsCall());
+
+    expect(sentTokens())->toBe(['Bearer sk-ant-oat01-first', 'Bearer sk-ant-oat01-second']);
+    Http::assertSent(fn (Request $request): bool => $request->header('anthropic-workspace-id') === ['wrkspc_ci']);
+});
+
+test('a cache store out of reach keeps the token in the process', function () {
+    $exchanges = [];
+    bindExchange($exchanges);
+    Cache::extend('unreachable', fn () => Cache::repository(new class extends ArrayStore
+    {
+        public function get($key): mixed
+        {
+            throw new RuntimeException('Connection refused');
+        }
+
+        public function put($key, $value, $seconds): bool
+        {
+            throw new RuntimeException('Connection refused');
+        }
+
+        public function forget($key): bool
+        {
+            throw new RuntimeException('Connection refused');
+        }
+
+        public function lock($name, $seconds = 0, $owner = null): Lock
+        {
+            throw new RuntimeException('Connection refused');
+        }
+    }));
+    config(['cache.stores.unreachable' => ['driver' => 'unreachable'], 'cache.default' => 'unreachable']);
+    Http::fake(['*' => Http::response(CreateResponse::fake()->toArray())]);
+
+    Anthropic::messages()->create(credentialsCall());
+    Anthropic::messages()->create(credentialsCall());
+
+    expect(sentTokens())->toBe(['Bearer sk-ant-oat01-', 'Bearer sk-ant-oat01-'])
+        ->and($exchanges)->toHaveCount(1);
+});
+
+test('a federation profile sends no workspace header, the connection\'s neither', function () {
+    $exchanges = [];
+    bindExchange($exchanges);
+    $directory = profileDirectory([
+        // the reference's federation profile, its identity token given literally
+        'configs/ci.json' => json_encode([
+            'version' => '1.0',
+            'authentication' => ['type' => 'oidc_federation', 'federation_rule_id' => 'fdrl_', 'service_account_id' => 'svac_', 'identity_token' => ['source' => 'literal', 'token' => 'eyJhbGciOiJSUzI1NiIs']],
+            'organization_id' => '00000000-0000-0000-0000-000000000000',
+            'workspace_id' => 'wrkspc_profile',
+        ]),
+    ]);
+    config(['anthropic.federation' => [], 'anthropic.profile' => 'ci', 'anthropic.profile_directory' => $directory]);
+    Http::fake(['*' => Http::response(CreateResponse::fake()->toArray())]);
+
+    Anthropic::messages()->create(credentialsCall());
+
+    expect(json_decode((string) $exchanges[0]['request']->getBody(), true)['workspace_id'])->toBe('wrkspc_profile');
+    Http::assertSent(fn (Request $request): bool => $request->header('Authorization') === ['Bearer sk-ant-oat01-'] && ! $request->hasHeader('anthropic-workspace-id'));
+});
+
+test('half a federation block names what it lacks, and the exchange client must be one', function () {
+    config(['anthropic.federation.service_account_id' => null, 'anthropic.federation.identity_token' => null]);
+
+    expect(fn () => Anthropic::messages())->toThrow(ApiKeyIsMissing::class, '[federation] block lacks service_account_id, identity_token_file or identity_token');
+
+    // a named connection says so too
+    config(['anthropic.connections.half' => ['federation' => ['rule_id' => 'fdrl_']]]);
+
+    expect(fn () => Anthropic::connection('half'))->toThrow(ApiKeyIsMissing::class, 'The Anthropic [half] connection\'s [federation] block lacks organization_id, service_account_id');
+
+    // laravel/ai's key doesn't stand in for it
+    config(['ai.providers.anthropic.key' => 'sk-ant-laravel-ai']);
+    app()->forgetInstance(ClientContract::class);
+
+    expect(fn () => Anthropic::connection('default')->messages())->toThrow(ApiKeyIsMissing::class, '[federation] block lacks service_account_id');
+
+    config(['anthropic.federation' => ['rule_id' => 'fdrl_', 'organization_id' => '00000000-0000-0000-0000-000000000000', 'service_account_id' => 'svac_', 'identity_token' => 'eyJhbGciOiJSUzI1NiIs']]);
+    app()->instance(ClientBuilder::EXCHANGE_HTTP_CLIENT, 'not a client');
+    app()->forgetInstance(ClientContract::class);
+
+    expect(fn () => Anthropic::connection('default')->messages())->toThrow(InvalidArgumentException::class, 'bind a Psr');
+});
+
+test('about names the credential\'s kind', function () {
+    config(['anthropic.profile' => 'ci', 'anthropic.federation' => []]);
+    expect(About::data(app())['Credential'])->toBe('profile');
+
+    config(['anthropic.profile' => null, 'anthropic.federation' => ['rule_id' => 'fdrl_', 'organization_id' => '00000000-0000-0000-0000-000000000000', 'service_account_id' => 'svac_', 'identity_token_file' => '/var/run/secrets/anthropic.com/token']]);
+    expect(About::data(app())['Credential'])->toBe('workload identity federation');
+});
+
+test('a profile authenticates the client, and a named profile that\'s missing throws', function () {
+    $directory = profileDirectory([
+        'configs/ci.json' => json_encode(['authentication' => ['type' => 'user_oauth'], 'workspace_id' => 'wrkspc_profile']),
+        'credentials/ci.json' => json_encode(['access_token' => 'sk-ant-oat01-']),
+    ]);
+    // the directory from the config, as a cached config keeps it
+    config(['anthropic.federation' => [], 'anthropic.profile' => 'ci', 'anthropic.profile_directory' => $directory]);
+    Http::fake(['*' => Http::response(CreateResponse::fake()->toArray())]);
+
+    Anthropic::messages()->create(credentialsCall());
+
+    // a login profile names its own workspace on every request, not the config's
+    Http::assertSent(fn (Request $request): bool => $request->header('Authorization') === ['Bearer sk-ant-oat01-'] && $request->header('anthropic-workspace-id') === ['wrkspc_profile']);
+
+    config(['anthropic.connections.missing' => ['profile' => 'production']]);
+
+    expect(fn () => Anthropic::connection('missing')->messages())->toThrow(ClientArgumentException::class, 'The profile production is missing');
+});
+
+test('half a federation block is no credential', function () {
+    config(['anthropic.federation.service_account_id' => null]);
+
+    expect(ClientBuilder::hasCredential(config('anthropic')))->toBeFalse();
+});

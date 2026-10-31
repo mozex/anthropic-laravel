@@ -9,7 +9,7 @@ Reach for this package when the work is Claude's own: Message Batches, token cou
 
 ## One key for both
 
-An app set up for laravel/ai already has its Anthropic key in `config/ai.php`. When this package's config has no key or token of its own, because you haven't published `config/anthropic.php` or because `config/ai.php` reads its key from another variable, this package uses laravel/ai's key with its URL, as a pair:
+An app set up for laravel/ai already has its Anthropic key in `config/ai.php`. When this package's config has no credential of its own (a key, a token, a profile or a complete federation block), because you haven't published `config/anthropic.php` or because `config/ai.php` reads its key from another variable, this package uses laravel/ai's key with its URL, as a pair:
 
 ```php
 // config/ai.php, as laravel/ai publishes it

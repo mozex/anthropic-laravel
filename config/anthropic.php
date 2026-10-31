@@ -44,6 +44,32 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | OAuth Credentials
+    |--------------------------------------------------------------------------
+    |
+    | Without an API key or auth token, the client takes short-lived OAuth
+    | tokens: a profile the `ant` CLI and the official SDKs share, named
+    | here, or workload identity federation, with all four of the rule, the
+    | organization, the service account and an identity token set below.
+    | The token is fetched when a request needs one and kept until it nears
+    | its expiry; under federation, `workspace_id` scopes the minted token.
+    */
+
+    'profile' => env('ANTHROPIC_PROFILE'),
+
+    // where profiles are read from: set it on a server, where PHP-FPM may run without HOME
+    'profile_directory' => env('ANTHROPIC_CONFIG_DIR'),
+
+    'federation' => [
+        'rule_id' => env('ANTHROPIC_FEDERATION_RULE_ID'),
+        'organization_id' => env('ANTHROPIC_ORGANIZATION_ID'),
+        'service_account_id' => env('ANTHROPIC_SERVICE_ACCOUNT_ID'),
+        'identity_token_file' => env('ANTHROPIC_IDENTITY_TOKEN_FILE'),
+        'identity_token' => env('ANTHROPIC_IDENTITY_TOKEN'),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Request Timeout
     |--------------------------------------------------------------------------
     |

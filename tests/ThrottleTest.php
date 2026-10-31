@@ -11,6 +11,7 @@ use Anthropic\Exceptions\ConnectionException;
 use Anthropic\Exceptions\ErrorException;
 use Anthropic\Exceptions\InternalServerException;
 use Anthropic\Exceptions\NotFoundException;
+use Anthropic\Exceptions\OAuthException;
 use Anthropic\Exceptions\OverloadedException;
 use Anthropic\Exceptions\PermissionDeniedException;
 use Anthropic\Exceptions\RateLimitException;
@@ -153,6 +154,17 @@ test('an error the API won\'t take on a retry fails the job', function (Throwabl
     'a refused key' => [fn () => AuthenticationException::fake()],
     'a missing model' => [fn () => NotFoundException::fake()],
 ]);
+
+test('a token exchange the endpoint may answer next time releases the job, one it refused is thrown', function () {
+    $job = throttledJob();
+
+    // composed: the token endpoint overloaded, then refusing the identity token
+    throttle(new ThrottlesAnthropic, $job, new OAuthException(503, 'Token exchange failed with status 503'));
+
+    $job->assertReleased();
+
+    expect(fn () => throttle(new ThrottlesAnthropic, throttledJob(), new OAuthException(401, 'Token exchange failed with status 401')))->toThrow(OAuthException::class);
+});
 
 test('anything else is thrown as it was', function () {
     throttle(new ThrottlesAnthropic, throttledJob(), new LogicException('a bug of the job\'s own'));

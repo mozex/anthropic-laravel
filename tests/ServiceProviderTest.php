@@ -56,7 +56,7 @@ it('requires an api key', function () {
     $app->get(Client::class);
 })->throws(
     ApiKeyIsMissing::class,
-    'The Anthropic API Key is missing. Please publish the [anthropic.php] configuration file and set the [api_key].',
+    'The Anthropic API Key is missing. Please publish the [anthropic.php] configuration file and set the [api_key], or the [profile] or [federation] block for OAuth credentials.',
 );
 
 it('provides', function () {

@@ -13,6 +13,7 @@ use Anthropic\Exceptions\ConnectionException;
 use Anthropic\Exceptions\ErrorException;
 use Anthropic\Exceptions\InternalServerException;
 use Anthropic\Exceptions\NotFoundException;
+use Anthropic\Exceptions\OAuthException;
 use Anthropic\Exceptions\OverloadedException;
 use Anthropic\Exceptions\PermissionDeniedException;
 use Anthropic\Exceptions\RateLimitException;
@@ -178,13 +179,15 @@ class ThrottlesAnthropic
     }
 
     /**
-     * No answer, or one a retry may change: a 429, 529, 5xx, 409 or 408.
+     * No answer, or one a retry may change: a 429, 529, 5xx, 409 or 408, from the API or from the token endpoint OAuth
+     * credentials exchange at.
      */
     private static function retryable(Throwable $e): bool
     {
         return $e instanceof ConnectionException || $e instanceof RateLimitException || $e instanceof OverloadedException
             || $e instanceof InternalServerException || $e instanceof ApiTimeoutException || $e instanceof ConflictException
-            || ($e instanceof ErrorException && $e->getStatusCode() === 408);
+            || ($e instanceof ErrorException && $e->getStatusCode() === 408)
+            || ($e instanceof OAuthException && ($e->statusCode === 0 || $e->statusCode === 429 || $e->statusCode >= 500));
     }
 
     /**

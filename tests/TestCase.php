@@ -14,4 +14,14 @@ class TestCase extends Orchestra
     {
         return [ServiceProvider::class, AnthropicServiceProvider::class];
     }
+
+    /**
+     * No profile or federation variable of the machine running the tests reaches a client: a test that needs OAuth
+     * credentials sets them itself.
+     */
+    protected function defineEnvironment($app): void
+    {
+        $app['config']->set('anthropic.profile', null);
+        $app['config']->set('anthropic.federation', []);
+    }
 }

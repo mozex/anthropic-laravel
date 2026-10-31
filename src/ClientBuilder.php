@@ -5,23 +5,29 @@ declare(strict_types=1);
 namespace Anthropic\Laravel;
 
 use Anthropic\Client;
+use Anthropic\Credentials\Credentials;
+use Anthropic\Credentials\WorkloadIdentity;
 use Anthropic\Factory;
 use Anthropic\Laravel\Exceptions\ApiKeyIsMissing;
 use Anthropic\Laravel\Ledger\RecordsStreamUsage;
 use Anthropic\Laravel\Middleware\AddsToContext;
 use Anthropic\Laravel\Middleware\DispatchesEvents;
 use Anthropic\Laravel\Middleware\RecordsInTelescope;
+use Anthropic\Laravel\Support\CachedTokens;
 use Anthropic\Middleware\RefusalFallbackMiddleware;
 use Anthropic\Platforms\Platform;
 use GuzzleHttp\Client as GuzzleClient;
 use GuzzleHttp\HandlerStack;
+use Illuminate\Contracts\Cache\Factory as CacheFactory;
 use Illuminate\Contracts\Container\Container;
+use Illuminate\Contracts\Encryption\Encrypter;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Http\Client\Factory as HttpFactory;
 use Illuminate\Log\Context\Repository as Context;
 use InvalidArgumentException;
 use Laravel\Nightwatch\Core as Nightwatch;
 use Laravel\Telescope\Telescope;
+use Psr\Http\Client\ClientInterface;
 use Psr\Http\Message\RequestInterface;
 use SensitiveParameter;
 
@@ -34,6 +40,18 @@ use SensitiveParameter;
 class ClientBuilder
 {
     /**
+     * The container binding of the PSR-18 client the token exchanges go through, when an app binds one; else a plain
+     * Guzzle client with the connection's timeouts, at most 20 seconds. Never the requests' own client: Laravel's HTTP
+     * client and Telescope would record the identity token and the minted one.
+     */
+    public const EXCHANGE_HTTP_CLIENT = 'anthropic.credentials.http_client';
+
+    /**
+     * The longest an exchange may take, short of the 30 seconds one process's exchange holds the others off.
+     */
+    private const EXCHANGE_TIMEOUT = 20.0;
+
+    /**
      * @param  array<array-key, mixed>  $config
      */
     public static function make(Container $app, #[SensitiveParameter] array $config, string $connection = 'default', ?Platform $platform = null): Client
@@ -41,16 +59,19 @@ class ClientBuilder
         $apiKey = $config['api_key'] ?? null;
         $authToken = self::nonBlankString($config['auth_token'] ?? null);
         $baseUri = self::nonBlankString($config['base_uri'] ?? null);
+        // A platform brings its own credential, and a key or token wins over OAuth credentials; an empty key line, as
+        // `anthropic:install` writes one, is no key.
+        $credentials = $platform === null && self::nonBlankString($apiKey) === null && $authToken === null ? self::credentials($app, $config, $connection) : null;
 
-        // a platform brings its own credential
-        if (! is_string($apiKey) && $authToken === null && $platform === null) {
+        if (! is_string($apiKey) && $authToken === null && $platform === null && $credentials === null) {
             throw ApiKeyIsMissing::create();
         }
 
         $factory = (new Factory)->withConfig([
             'api_key' => $apiKey,
             'auth_token' => $authToken,
-            'workspace_id' => $config['workspace_id'] ?? null,
+            // OAuth credentials carry their workspace, when one goes as the header (credentials())
+            'workspace_id' => $credentials === null ? ($config['workspace_id'] ?? null) : null,
             'api_version' => $config['api_version'] ?? null,
             // laravel/ai's URL (withLaravelAi()) is the full API root, /v1 included; ANTHROPIC_BASE_URL leaves it out.
             'base_uri' => $baseUri,
@@ -67,6 +88,10 @@ class ClientBuilder
             $factory = $factory->withPlatform($platform);
         }
 
+        if ($credentials !== null) {
+            $factory = $factory->withCredentials($credentials);
+        }
+
         return $factory->make();
     }
 
@@ -80,7 +105,8 @@ class ClientBuilder
      */
     public static function withLaravelAi(array $config): array
     {
-        if (self::hasCredential($config)) {
+        // half a federation block is a mistake to name, never a reason to take another key
+        if (self::hasCredential($config) || self::missingFederation($config) !== []) {
             return $config;
         }
 
@@ -126,14 +152,155 @@ class ClientBuilder
     }
 
     /**
-     * Whether the settings carry a non-blank key or token. An empty `ANTHROPIC_API_KEY=` line, as `anthropic:install`
-     * writes one, is no credential.
+     * Whether the settings carry a credential of any kind `credentialKind()` names. An empty `ANTHROPIC_API_KEY=`
+     * line, as `anthropic:install` writes one, is no credential.
      *
      * @param  array<array-key, mixed>  $config
      */
     public static function hasCredential(array $config): bool
     {
-        return self::nonBlankString($config['api_key'] ?? null) !== null || self::nonBlankString($config['auth_token'] ?? null) !== null;
+        return self::credentialKind($config) !== null;
+    }
+
+    /**
+     * The OAuth credentials the settings name: the `profile` (from `profile_directory`, else the client's own
+     * places), else workload identity federation with all four of the rule, the organization, the service account and
+     * an identity token; null without either. A named profile that's missing throws, and so does half a federation
+     * block. A federation token is kept in the app's cache, so every request, job and worker shares it, and is scoped
+     * to its workspace when it's minted, so no workspace goes as the header; a login profile's token is in the
+     * credentials file every process reads already, and its workspace, else the connection's, goes as the header.
+     *
+     * @param  array<array-key, mixed>  $config
+     */
+    private static function credentials(Container $app, array $config, string $connection): ?Credentials
+    {
+        $profile = self::nonBlankString($config['profile'] ?? null);
+        $federation = self::federation($config);
+        $workspace = self::nonBlankString($config['workspace_id'] ?? null);
+
+        if ($profile === null && $federation === null) {
+            $missing = self::missingFederation($config);
+
+            return $missing === [] ? null : throw ApiKeyIsMissing::forFederation($connection, $missing);
+        }
+
+        $exchange = self::exchangeClient($app, $config);
+        $credentials = $profile !== null
+            ? Credentials::fromProfile($profile, self::nonBlankString($config['profile_directory'] ?? null), $exchange)
+            : Credentials::workloadIdentity(
+                federationRuleId: $federation['rule_id'],
+                organizationId: $federation['organization_id'],
+                serviceAccountId: $federation['service_account_id'],
+                identityTokenFile: $federation['identity_token_file'],
+                identityToken: $federation['identity_token_file'] === null ? $federation['identity_token'] : null,
+                workspaceId: $workspace,
+                httpClient: $exchange,
+            );
+
+        if ($credentials === null) {
+            return null;
+        }
+
+        $provider = $credentials->provider()->provider();
+
+        if (! $provider instanceof WorkloadIdentity) {
+            return $workspace === null || array_key_exists('anthropic-workspace-id', $credentials->headers())
+                ? $credentials
+                : Credentials::token($credentials->provider(), [...$credentials->headers(), 'anthropic-workspace-id' => $workspace], $credentials->baseUrl());
+        }
+
+        // the key names what the token is for, never the identity token itself
+        $key = 'anthropic:token:'.hash('sha256', (string) json_encode([$connection, $profile, $config['profile_directory'] ?? null, $federation === null ? null : [...$federation, 'identity_token' => hash('sha256', (string) $federation['identity_token'])], $config['workspace_id'] ?? null]));
+
+        return Credentials::token(new CachedTokens($provider, $app->make(CacheFactory::class)->store(), fn (): Encrypter => $app->make(Encrypter::class), $key), $credentials->headers(), $credentials->baseUrl());
+    }
+
+    /**
+     * The client the token exchanges go through: one bound under `EXCHANGE_HTTP_CLIENT`, else a plain Guzzle client
+     * with the connection's timeouts, at most 20 seconds (0, no timeout, is 20 too).
+     *
+     * @param  array<array-key, mixed>  $config
+     */
+    private static function exchangeClient(Container $app, array $config): ClientInterface
+    {
+        if ($app->bound(self::EXCHANGE_HTTP_CLIENT)) {
+            $client = $app->make(self::EXCHANGE_HTTP_CLIENT);
+
+            return $client instanceof ClientInterface ? $client : throw new InvalidArgumentException('The ['.self::EXCHANGE_HTTP_CLIENT.'] binding is the PSR-18 client the token exchanges go through: bind a Psr\\Http\\Client\\ClientInterface.');
+        }
+
+        $timeout = self::requestTimeout($config);
+        $options = ['timeout' => $timeout > 0 ? min($timeout, self::EXCHANGE_TIMEOUT) : self::EXCHANGE_TIMEOUT];
+        $connectTimeout = $config['connect_timeout'] ?? null;
+
+        if (is_numeric($connectTimeout) && (float) $connectTimeout > 0) {
+            $options['connect_timeout'] = (float) $connectTimeout;
+        }
+
+        return new GuzzleClient($options);
+    }
+
+    /**
+     * What authenticates the settings, for `about` and the doctor: a key, a token, a profile, workload identity
+     * federation; null without any.
+     *
+     * @param  array<array-key, mixed>  $config
+     */
+    public static function credentialKind(array $config): ?string
+    {
+        return match (true) {
+            self::nonBlankString($config['api_key'] ?? null) !== null => 'API key',
+            self::nonBlankString($config['auth_token'] ?? null) !== null => 'auth token',
+            self::nonBlankString($config['profile'] ?? null) !== null => 'profile',
+            self::federation($config) !== null => 'workload identity federation',
+            default => null,
+        };
+    }
+
+    /**
+     * The keys a `federation` block that's partly filled still needs; none when it's empty or complete.
+     *
+     * @param  array<array-key, mixed>  $config
+     * @return list<string>
+     */
+    public static function missingFederation(array $config): array
+    {
+        $federation = is_array($config['federation'] ?? null) ? $config['federation'] : [];
+        $set = array_filter(['rule_id', 'organization_id', 'service_account_id', 'identity_token_file', 'identity_token'], fn (string $key): bool => self::nonBlankString($federation[$key] ?? null) !== null);
+
+        if ($set === []) {
+            return [];
+        }
+
+        $missing = array_values(array_diff(['rule_id', 'organization_id', 'service_account_id'], $set));
+
+        if (array_intersect(['identity_token_file', 'identity_token'], $set) === []) {
+            $missing[] = 'identity_token_file or identity_token';
+        }
+
+        return $missing;
+    }
+
+    /**
+     * The `federation` block when all four are set, its blank values as null.
+     *
+     * @param  array<array-key, mixed>  $config
+     * @return array{rule_id: string, organization_id: string, service_account_id: string, identity_token_file: ?string, identity_token: ?string}|null
+     */
+    private static function federation(array $config): ?array
+    {
+        $federation = is_array($config['federation'] ?? null) ? $config['federation'] : [];
+        $rule = self::nonBlankString($federation['rule_id'] ?? null);
+        $organization = self::nonBlankString($federation['organization_id'] ?? null);
+        $serviceAccount = self::nonBlankString($federation['service_account_id'] ?? null);
+        $file = self::nonBlankString($federation['identity_token_file'] ?? null);
+        $token = self::nonBlankString($federation['identity_token'] ?? null);
+
+        if ($rule === null || $organization === null || $serviceAccount === null || ($file === null && $token === null)) {
+            return null;
+        }
+
+        return ['rule_id' => $rule, 'organization_id' => $organization, 'service_account_id' => $serviceAccount, 'identity_token_file' => $file, 'identity_token' => $token];
     }
 
     /**

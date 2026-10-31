@@ -6,6 +6,7 @@ namespace Anthropic\Laravel\Batches;
 
 use Anthropic\Exceptions\ConnectionException;
 use Anthropic\Exceptions\ErrorException;
+use Anthropic\Exceptions\OAuthException;
 use Anthropic\Laravel\AnthropicManager;
 use Anthropic\Laravel\Budgets\Budget;
 use Anthropic\Laravel\Connection;
@@ -102,7 +103,7 @@ class PollBatch implements ShouldBeUnique, ShouldQueue
         try {
             $batch = $client->batches()->retrieve($this->messageBatchId);
             $results = $batch->isEnded() && $batch->resultsUrl !== null ? $client->batches()->results($this->messageBatchId) : null;
-        } catch (ConnectionException|ErrorException $e) {
+        } catch (ConnectionException|ErrorException|OAuthException $e) {
             // The sync queue never runs a released job again, so there the error is final.
             if (! self::transient($e) || $this->job instanceof SyncJob) {
                 throw $e;
@@ -257,16 +258,18 @@ class PollBatch implements ShouldBeUnique, ShouldQueue
 
     /**
      * Whether the API or the network may answer the next poll: no answer, a timeout, a conflict, a rate limit, or a
-     * server error or overload. Every other error, such as a 404 for a deleted batch, fails the job.
+     * server error or overload, from the API or from the token endpoint OAuth credentials exchange at. Every other
+     * error, such as a 404 for a deleted batch, fails the job.
      */
-    private static function transient(ConnectionException|ErrorException $e): bool
+    private static function transient(ConnectionException|ErrorException|OAuthException $e): bool
     {
         if ($e instanceof ConnectionException) {
             return true;
         }
 
-        $status = $e->getStatusCode();
+        $status = $e instanceof OAuthException ? $e->statusCode : $e->getStatusCode();
 
-        return in_array($status, [408, 409, 429], true) || $status >= 500;
+        // 0: a token exchange that failed without an answer
+        return in_array($status, [0, 408, 409, 429], true) || $status >= 500;
     }
 }

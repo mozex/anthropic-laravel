@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Anthropic\Exceptions\NotFoundException;
+use Anthropic\Exceptions\OAuthException;
 use Anthropic\Exceptions\OverloadedException;
 use Anthropic\Laravel\AnthropicManager;
 use Anthropic\Laravel\Batches\PendingBatch;
@@ -138,7 +139,16 @@ test('the poll job releases itself until the batch ends, and on an error the API
 })->with([
     'still processing' => [fn () => submittedBatch()],
     'overloaded' => [fn () => OverloadedException::fake()],
+    'a token exchange without an answer' => [fn () => new OAuthException(0, 'Token exchange got no answer from the token endpoint')],
+    'a token endpoint failing' => [fn () => new OAuthException(503, 'Token exchange failed with status 503')],
 ]);
+
+test('a refused token exchange fails the poll job', function () {
+    Anthropic::fake([new OAuthException(401, 'Token exchange failed with status 401')]);
+    $job = (new PollBatch('msgbatch_04Rka1yCsMLGPnR7kfPdgR8x', 'default', 120, now()->addDay()->getTimestamp()))->withFakeQueueInteractions();
+
+    expect(fn () => $job->handle(app(AnthropicManager::class), app('events')))->toThrow(OAuthException::class);
+});
 
 test('an error the API won\'t recover from fails the job, and its catch callbacks get it', function () {
     Anthropic::fake([submittedBatch(), NotFoundException::fake()]);

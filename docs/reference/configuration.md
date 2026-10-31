@@ -14,6 +14,15 @@ return [
     'api_key' => env('ANTHROPIC_API_KEY'),
     'auth_token' => env('ANTHROPIC_AUTH_TOKEN'),
     'workspace_id' => env('ANTHROPIC_WORKSPACE_ID'),
+    'profile' => env('ANTHROPIC_PROFILE'),
+    'profile_directory' => env('ANTHROPIC_CONFIG_DIR'),
+    'federation' => [
+        'rule_id' => env('ANTHROPIC_FEDERATION_RULE_ID'),
+        'organization_id' => env('ANTHROPIC_ORGANIZATION_ID'),
+        'service_account_id' => env('ANTHROPIC_SERVICE_ACCOUNT_ID'),
+        'identity_token_file' => env('ANTHROPIC_IDENTITY_TOKEN_FILE'),
+        'identity_token' => env('ANTHROPIC_IDENTITY_TOKEN'),
+    ],
     'request_timeout' => env('ANTHROPIC_REQUEST_TIMEOUT', 30),
     'connect_timeout' => env('ANTHROPIC_CONNECT_TIMEOUT'),
     'max_retries' => env('ANTHROPIC_MAX_RETRIES', 0),
@@ -41,7 +50,7 @@ return [
 ];
 ```
 
-Only a credential is required: the API key, or an auth token in its place. The rest are optional: the workspace requests run in, the request timeout (30 seconds unless you change it) and the connect timeout, retries, refusal fallback models, Guzzle middleware, Laravel's HTTP client and its events, Telescope and Nightwatch recording, Laravel's Context, extra headers for every request, beta features to opt into, the API version, and a base URL for a proxy or gateway.
+Only a credential is required: the API key, an auth token in its place, or [OAuth credentials](./credentials.md) (a profile or workload identity federation). The rest are optional: the workspace requests run in, the request timeout (30 seconds unless you change it) and the connect timeout, retries, refusal fallback models, Guzzle middleware, Laravel's HTTP client and its events, Telescope and Nightwatch recording, Laravel's Context, extra headers for every request, beta features to opt into, the API version, and a base URL for a proxy or gateway.
 
 ## Environment variables
 
@@ -55,7 +64,14 @@ ANTHROPIC_BETA=context-management-2025-06-27,extended-cache-ttl-2025-04-11
 |----------|---------|---------|
 | `ANTHROPIC_API_KEY` | None (required without a token) | Your API key from the [Anthropic Console](https://platform.claude.com/settings/keys) |
 | `ANTHROPIC_AUTH_TOKEN` | None | A bearer token, such as a Workload Identity Federation access token, sent as `Authorization: Bearer` when no API key is set |
-| `ANTHROPIC_WORKSPACE_ID` | None | The `anthropic-workspace-id` header, which an API key not scoped to one workspace needs |
+| `ANTHROPIC_WORKSPACE_ID` | None | The `anthropic-workspace-id` header, which an API key not scoped to one workspace needs (under federation, the workspace the token is scoped to) |
+| `ANTHROPIC_PROFILE` | None | A profile to authenticate with (see [Credentials](./credentials.md)) |
+| `ANTHROPIC_CONFIG_DIR` | The platform's own | The directory profiles are read from |
+| `ANTHROPIC_FEDERATION_RULE_ID` | None | Workload identity federation's rule (`fdrl_...`) |
+| `ANTHROPIC_ORGANIZATION_ID` | None | Your organization's UUID, for federation |
+| `ANTHROPIC_SERVICE_ACCOUNT_ID` | None | The service account the federated token acts as (`svac_...`) |
+| `ANTHROPIC_IDENTITY_TOKEN_FILE` | None | The absolute path of your identity provider's token |
+| `ANTHROPIC_IDENTITY_TOKEN` | None | The identity token itself, in place of the file |
 | `ANTHROPIC_REQUEST_TIMEOUT` | `30` | HTTP request timeout in seconds |
 | `ANTHROPIC_CONNECT_TIMEOUT` | None | Seconds to wait while connecting (streamed requests ignore it) |
 | `ANTHROPIC_MAX_RETRIES` | `0` | How many times a failed request is sent again |
@@ -77,7 +93,7 @@ ANTHROPIC_BETA=context-management-2025-06-27,extended-cache-ttl-2025-04-11
 | `ANTHROPIC_API_VERSION` | `2023-06-01` | The `anthropic-version` header sent on every request |
 | `ANTHROPIC_BASE_URL` | `https://api.anthropic.com` | A proxy or gateway in front of the API, without `/v1` |
 
-If neither `ANTHROPIC_API_KEY` nor `ANTHROPIC_AUTH_TOKEN` is set when the client is resolved, the service provider throws `Anthropic\Laravel\Exceptions\ApiKeyIsMissing`. The client sends one credential, as the official SDKs do: the key when one is set, the token otherwise. Claude Code and the SDKs read `ANTHROPIC_AUTH_TOKEN` too, so a token exported in the shell that starts artisan or a queue worker reaches the app when its `.env` has no key. `headers` has no environment variable: set it in the config file, as `['X-Gateway-Key' => env('GATEWAY_KEY')]` for example; those headers are applied last.
+If no credential is set when the client is resolved (no `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, profile or complete federation block), the service provider throws `Anthropic\Laravel\Exceptions\ApiKeyIsMissing`. The client sends one credential, as the official SDKs do: the key when one is set, else the token, else the OAuth credentials. Claude Code and the SDKs read `ANTHROPIC_AUTH_TOKEN` too, so a token exported in the shell that starts artisan or a queue worker reaches the app when its `.env` has no key. `headers` has no environment variable: set it in the config file, as `['X-Gateway-Key' => env('GATEWAY_KEY')]` for example; those headers are applied last.
 
 ## Timeout configuration
 
@@ -240,7 +256,7 @@ The top-level keys configure the default connection. Name more under `connection
 $reply = Anthropic::connection('support')->messages()->create([...]);
 ```
 
-The merge is shallow: a connection's `beta` or `headers` replaces the top level's instead of adding to it. A connection that sets `api_key` or `auth_token` inherits neither, so it never sends two credentials, and one whose key is unset throws `ApiKeyIsMissing` naming it. `default`, `organization`, `enterprise` and `compliance` are the manager's own names, so `connections` can't use them.
+The merge is shallow: a connection's `beta` or `headers` replaces the top level's instead of adding to it. A connection that sets `api_key`, `auth_token`, `profile` or `federation` inherits none of them, so it never sends two credentials, and one whose key is unset throws `ApiKeyIsMissing` naming it. `default`, `organization`, `enterprise` and `compliance` are the manager's own names, so `connections` can't use them.
 
 A connection with a `driver` of `foundry`, `aws`, `bedrock-mantle`, `bedrock`, `google-cloud` or `vertex` goes to that cloud platform and takes none of the top level's credentials, workspace, URL, headers or fallback models. See [Cloud Platforms](./platforms.md).
 
@@ -315,7 +331,7 @@ A few things to know before you set it:
 
 ## Upgrading an older config file
 
-A `config/anthropic.php` published by an earlier release lacks the newer keys (`auth_token`, `workspace_id`, `connect_timeout`, `max_retries`, `middleware`, `fallback_models`, `http` and its `telescope` and `nightwatch` switches, `context`, `ledger`, `conversations`, `webhooks`, `headers`, `connections`, `api_version`, `base_url`), and the package doesn't merge its defaults into your file, so their variables do nothing until you add the keys. Copy them from the config block above, or run `php artisan anthropic:install` again: it names the keys your published file is missing and adds the `.env` lines you don't have yet.
+A `config/anthropic.php` published by an earlier release lacks the newer keys (`auth_token`, `workspace_id`, `profile`, `federation`, `connect_timeout`, `max_retries`, `middleware`, `fallback_models`, `http` and its `telescope` and `nightwatch` switches, `context`, `ledger`, `conversations`, `webhooks`, `headers`, `connections`, `api_version`, `base_url`), and the package doesn't merge its defaults into your file, so their variables do nothing until you add the keys. Copy them from the config block above, or run `php artisan anthropic:install` again: it names the keys your published file is missing and adds the `.env` lines you don't have yet.
 
 ## Beta features
 

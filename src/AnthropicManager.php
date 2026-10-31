@@ -386,7 +386,9 @@ class AnthropicManager extends MultipleInstanceManager
         $name = is_string($config['name'] ?? null) ? $config['name'] : self::DEFAULT;
 
         if (! ClientBuilder::hasCredential($config)) {
-            throw ApiKeyIsMissing::forConnection($name);
+            $missing = ClientBuilder::missingFederation($config);
+
+            throw $missing === [] ? ApiKeyIsMissing::forConnection($name) : ApiKeyIsMissing::forFederation($name, $missing);
         }
 
         return ClientBuilder::make($this->app, $config, $name);
@@ -655,7 +657,7 @@ class AnthropicManager extends MultipleInstanceManager
     /**
      * The settings of a connection: the top-level keys without `connections`, with a named connection's over them.
      * A shallow merge: a connection's `beta` or `headers` replaces the top level's rather than adding to it, and a
-     * connection that sets either credential inherits neither.
+     * connection that sets a credential of any kind (a key, a token, a profile, a federation block) inherits none.
      *
      * @return array<array-key, mixed>
      */
@@ -672,8 +674,9 @@ class AnthropicManager extends MultipleInstanceManager
         // a connection's driver is its own: the default is always the first-party API's
         unset($config['driver']);
 
-        if (array_key_exists('api_key', $own) || array_key_exists('auth_token', $own)) {
-            unset($config['api_key'], $config['auth_token']);
+        // one credential per connection: one it sets of any kind leaves the top level's behind
+        if (array_intersect_key($own, array_flip(['api_key', 'auth_token', 'profile', 'federation'])) !== []) {
+            unset($config['api_key'], $config['auth_token'], $config['profile'], $config['federation']);
         }
 
         // A driver of the app's own (`extend()`) runs in place of the package's, so it still takes the top level.
@@ -684,7 +687,7 @@ class AnthropicManager extends MultipleInstanceManager
         // gateway's credential among them) would go to the platform's host, and the refusal fallback's first-party
         // models mean nothing there.
         if ($platform !== null) {
-            unset($config['api_key'], $config['auth_token'], $config['workspace_id'], $config['base_url'], $config['base_uri'], $config['headers'], $config['fallback_models']);
+            unset($config['api_key'], $config['auth_token'], $config['profile'], $config['federation'], $config['workspace_id'], $config['base_url'], $config['base_uri'], $config['headers'], $config['fallback_models']);
         }
 
         // InvokeModel's ARN-versioned models refuse the newer API versions, so a `bedrock` connection takes only its own

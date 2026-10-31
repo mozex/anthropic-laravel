@@ -148,3 +148,4 @@ See [Testing](./reference/testing.md) for the full set of fake patterns and asse
 - [Using alongside laravel/ai](./reference/laravel-ai.md): One key for both, and what to reach for where
 - [Diagnostics](./reference/diagnostics.md): `anthropic:doctor`, the `about` section, and a health check that never calls the API
 - [Cloud Platforms](./reference/platforms.md): Connections to Microsoft Foundry, Claude Platform on AWS, Amazon Bedrock and Google Cloud
+- [Credentials](./reference/credentials.md): Workload identity federation and profiles in place of an API key

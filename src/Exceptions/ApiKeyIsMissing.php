@@ -17,7 +17,7 @@ class ApiKeyIsMissing extends InvalidArgumentException
     public static function create(): self
     {
         return new self(
-            'The Anthropic API Key is missing. Please publish the [anthropic.php] configuration file and set the [api_key].'
+            'The Anthropic API Key is missing. Please publish the [anthropic.php] configuration file and set the [api_key], or the [profile] or [federation] block for OAuth credentials.'
         );
     }
 
@@ -26,7 +26,17 @@ class ApiKeyIsMissing extends InvalidArgumentException
      */
     public static function forConnection(string $name): self
     {
-        return new self("The Anthropic [{$name}] connection has no [api_key] or [auth_token]. Set one under [connections.{$name}] in config/anthropic.php.");
+        return new self("The Anthropic [{$name}] connection has no [api_key], [auth_token], [profile] or [federation]. Set one under [connections.{$name}] in config/anthropic.php.");
+    }
+
+    /**
+     * Create the exception for a `federation` block that's partly filled.
+     *
+     * @param  list<string>  $missing
+     */
+    public static function forFederation(string $name, array $missing): self
+    {
+        return new self("The Anthropic [{$name}] connection's [federation] block lacks ".implode(', ', $missing).': workload identity federation needs the rule, the organization, the service account and an identity token.');
     }
 
     /**

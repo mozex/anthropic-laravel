@@ -17,7 +17,7 @@ It checks the default connection, or the one you name, and prints the base URL, 
 
 | Check | Fails when |
 |-------|------------|
-| Credential | the connection has no key or token (on a [cloud platform](./platforms.md), the one its driver needs) |
+| Credential | the connection has no key, token, profile or complete federation block (on a [cloud platform](./platforms.md), the one its driver needs) |
 | API | one page of the models list, which spends no tokens, comes back as an error or doesn't come back (skipped with a warning on the platforms that have no Models API: Foundry, Bedrock and Vertex) |
 | Request timeout | `request_timeout` is 0, so a call never times out |
 | Queue `retry_after` | the default queue connection's `retry_after` (or a failover connection's members', or a connection Horizon uses) is at most the longest non-streamed call; another connection only warns, and a redis or database connection without one counts as Laravel's 60 seconds |
@@ -42,7 +42,7 @@ php artisan anthropic:chat --model=claude-sonnet-5-5 --system="Be brief."
 
 ## php artisan about
 
-`php artisan about` has an Anthropic section: the package and client versions, the kind of credential in use (an API key, an auth token or laravel/ai's key, never its value), the request timeout, the connections, and the base URL, API version, betas and retries the default client sends.
+`php artisan about` has an Anthropic section: the package and client versions, the kind of credential in use (an API key, an auth token, a profile, workload identity federation or laravel/ai's key, never its value), the request timeout, the connections, and the base URL, API version, betas and retries the default client sends.
 
 ```bash
 php artisan about --only=anthropic

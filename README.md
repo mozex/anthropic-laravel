@@ -46,6 +46,7 @@ The Claude companion for Laravel. It puts the [Anthropic API](https://platform.c
   - [Using alongside laravel/ai](https://mozex.dev/docs/anthropic-laravel/v1/reference/laravel-ai)
   - [Diagnostics](https://mozex.dev/docs/anthropic-laravel/v1/reference/diagnostics)
   - [Cloud Platforms](https://mozex.dev/docs/anthropic-laravel/v1/reference/platforms)
+  - [Credentials](https://mozex.dev/docs/anthropic-laravel/v1/reference/credentials)
 
 ## Support This Project
 
