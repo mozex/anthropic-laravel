@@ -121,6 +121,7 @@ See [Testing](./reference/testing.md) for the full set of fake patterns and asse
 - [Messages](./usage/messages.md): Send messages and read responses
 - [Streaming](./usage/streaming.md): Stream responses token by token, straight to the browser
 - [Tool Use](./usage/tool-use.md): Give Claude custom functions to call
+- [Structured Output](./usage/structured-output.md): JSON answers that match a class, a JsonSchema type or your validation rules
 - [Thinking](./usage/thinking.md): Adaptive and extended thinking for complex reasoning
 - [Server Tools](./usage/server-tools.md): Web search and sandboxed code execution
 - [Citations](./usage/citations.md): Source citations from documents and web search

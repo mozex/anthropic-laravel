@@ -1,6 +1,6 @@
 ---
 name: anthropic-laravel
-description: Use when writing Laravel code that calls the Anthropic Claude API through `mozex/anthropic-laravel` or the underlying `mozex/anthropic-php` SDK, including the Claude-only work laravel/ai doesn't cover (Message Batches, token counting, the Files and Skills APIs, rate-limit headers, refusal fallback, Managed Agents, the Admin and usage reports) and named connections or per-tenant keys. Trigger on any mention of the `Anthropic` facade, `anthropic-laravel`, `Anthropic::messages()`, `Anthropic::batches()`, `Anthropic::models()`, `Anthropic::files()`, `Anthropic::request()`, `Anthropic::fake()`, `CreateResponse`, `FileResponse`, `ErrorException`, or any Claude/Anthropic API work in a Laravel project (controllers, queued jobs, Livewire components). Also trigger on requests to wire Claude into a Laravel app for chat, streaming responses, function calling (tool use), computer and browser toolsets, extended thinking, web search, code execution, the MCP connector, document citations, bulk processing with batches, uploading and referencing files by `file_id`, calling an API endpoint the package doesn't wrap yet, token counting before sending, or testing code that calls the API.
+description: Use when writing Laravel code that calls the Anthropic Claude API through `mozex/anthropic-laravel` or the underlying `mozex/anthropic-php` SDK, including structured output (JSON answers as a class, an `Illuminate\JsonSchema` type or validation rules, through `structured()`), the Claude-only work laravel/ai doesn't cover (Message Batches, token counting, the Files and Skills APIs, rate-limit headers, refusal fallback, Managed Agents, the Admin and usage reports) and named connections or per-tenant keys. Trigger on any mention of the `Anthropic` facade, `anthropic-laravel`, `Anthropic::messages()`, `Anthropic::batches()`, `Anthropic::models()`, `Anthropic::files()`, `Anthropic::request()`, `Anthropic::fake()`, `CreateResponse`, `FileResponse`, `ErrorException`, or any Claude/Anthropic API work in a Laravel project (controllers, queued jobs, Livewire components). Also trigger on requests to wire Claude into a Laravel app for chat, streaming responses, function calling (tool use), computer and browser toolsets, extended thinking, web search, code execution, the MCP connector, document citations, bulk processing with batches, uploading and referencing files by `file_id`, calling an API endpoint the package doesn't wrap yet, token counting before sending, or testing code that calls the API.
 ---
 
 # Anthropic Laravel
@@ -351,6 +351,22 @@ Send results back as a new `user` turn containing `tool_result` blocks. `tool_us
 A tool call with no parameters has `input` as an `ArrayObject` in `toArray()`, which encodes as `{}`; the API rejects a replayed `"input": []`. So send `$response->toArray()['content']` back as is.
 
 See pitfall #2 above for dispatching on `toolset_name` and answering programmatic calls.
+
+## Structured output
+
+`structured()` asks for JSON matching a schema, checks the reply and returns it: the class built, or the checked array.
+
+```php
+$contact = Anthropic::messages()->structured([
+    'model' => 'claude-sonnet-5-5',
+    'max_tokens' => 1024,
+    'messages' => [['role' => 'user', 'content' => $prompt]],
+], Contact::class);
+```
+
+The schema can be a class (built from its constructor: nullable or defaulted parameters are optional, a backed enum is an `enum`, an `array` needs `#[ListOf(...)]` or a `@param list<...>`), an `Illuminate\JsonSchema` type, a laravel/ai-style array of property types, a validation-rules array (also checked by Laravel's validator, so `exists` and other rules no schema can say still apply; returns `validated()`), or a raw JSON schema array (sent as it is). A reply that fails the check is retried once with what's wrong (a second billed call; `retries: 0` turns it off). A failed reply that also calls a tool isn't retried. A refusal, a `max_tokens` cut-off, no JSON or a second failure throws `Anthropic\Exceptions\StructuredOutputException` (`reason`, `errors`).
+
+For a request built by hand: `'output_config' => ['format' => Anthropic\Laravel\Schema\Schema::format(Contact::class)]`, then `$response->parse(Contact::class)`. Never pass a class name as `output_config.format` itself: parameters go to the API as they are.
 
 ## Extended thinking
 

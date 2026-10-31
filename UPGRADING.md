@@ -1,5 +1,15 @@
 # Upgrading
 
+## To 1.16.0
+
+This release requires `mozex/anthropic-php` 1.16. Read its [upgrade notes](https://github.com/mozex/anthropic-php/blob/main/UPGRADING.md#to-1160) as well.
+
+### The Messages Resource Gains structured()
+
+**Likelihood Of Impact: Low**
+
+`Anthropic::messages()` gains `structured()`, which sends a request with a structured output format and returns the parsed reply. A subclass of `Anthropic\Laravel\Resources\Messages` that declares `structured()` with another signature no longer loads.
+
 ## To 1.15.0
 
 This release requires `mozex/anthropic-php` 1.15. Read its [upgrade notes](https://github.com/mozex/anthropic-php/blob/main/UPGRADING.md#to-1150) as well.
