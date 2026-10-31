@@ -171,6 +171,35 @@ $reply = Anthropic::messages()->toolRunner([
 
 Every path Claude sends stays inside that directory: one that climbs out with `..` is refused with an error Claude reads, and `/memories` itself can't be deleted. A disk can't create a file exclusively or move one safely, so `create` and `rename` check first, which two writers at once can race. In tests, `Storage::fake('memory')` gives the tool a disk you can read back.
 
+## Computer and browser toolsets
+
+Extend `Anthropic\Tools\Toolsets\ComputerToolset` or `BrowserToolset`, override the members your environment can run, and pass the class name: the container builds it, so a driver can take its dependencies in the constructor. A computer toolset serving `type`, `key` or `hold_key`, or a browser one with `javascript_exec` or `file_upload` turned on in `configs` (both are off by default), needs a `confirm` callback, which its own constructor passes on:
+
+```php
+use Anthropic\Laravel\Facades\Anthropic;
+use Anthropic\Tools\Toolsets\ComputerToolset;
+use Anthropic\Tools\Toolsets\ToolsetCall;
+use App\Models\User;
+use Illuminate\Support\Facades\Gate;
+
+class Desktop extends ComputerToolset
+{
+    public function __construct(private Display $display, User $user)
+    {
+        // a queued job has no signed-in user, so the Gate asks about the one passed in
+        parent::__construct(confirm: fn (ToolsetCall $call): bool => ! in_array($call->member, ['type', 'key', 'hold_key'], true)
+            || Gate::forUser($user)->allows('type-on-desktop'));
+    }
+
+    // screenshot(), leftClick(), type() ...
+}
+
+// built with the user the job runs for; a class name alone would get an empty User from the container
+Anthropic::messages()->toolRunner($parameters, [app()->make(Desktop::class, ['user' => $this->user])])->runUntilDone();
+```
+
+Every call fires `ToolCalled` with the toolset's name, a refused or skipped one too. A member's exception answers Claude with `Error: <message>` but isn't reported, since the toolset catches it: report it in the driver, or watch `ToolCalled`'s `isError`. A setup or contract mistake (a `confirm` a toolset needs and lacks, a `browserState()` that throws, an `execute()` override returning the wrong type) stops the run with a `ToolsetException`; in a queued job that fails the job, and its retry runs the tools again. The [PHP docs' toolsets section](https://mozex.dev/docs/anthropic-php/v1/usage/tool-use#running-computer-and-browser-toolsets) has the hooks, the URL and file policies and the browser's `browser_state`.
+
 ## Reading tool calls
 
 When Claude decides to use a tool, the response contains `tool_use` content blocks:

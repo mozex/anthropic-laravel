@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Anthropic\Contracts\ToolContract;
 use Anthropic\Exceptions\InvalidArgumentException as ClientInvalidArgumentException;
 use Anthropic\Exceptions\ToolError;
+use Anthropic\Exceptions\ToolsetException;
 use Anthropic\Laravel\Events\ToolCalled;
 use Anthropic\Laravel\Facades\Anthropic;
 use Anthropic\Laravel\Responses\StreamResponse;
@@ -14,6 +15,9 @@ use Anthropic\Responses\Messages\CreateResponseContent;
 use Anthropic\Responses\Messages\CreateStreamedResponse;
 use Anthropic\Schema\Attributes\Description;
 use Anthropic\Testing\Blocks;
+use Anthropic\Tools\Toolsets\ComputerToolset;
+use Anthropic\Tools\Toolsets\Screenshot;
+use Anthropic\Tools\Toolsets\ToolsetCall;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Exceptions;
 use Tests\TestCase;
@@ -209,4 +213,80 @@ test('runToolsEagerly without stream is refused', function () {
 
     expect(fn () => Anthropic::messages()->toolRunner(runnerParameters(), runToolsEagerly: true))
         ->toThrow(ClientInvalidArgumentException::class, 'runToolsEagerly needs stream: true');
+});
+
+class RunnerDesktop extends ComputerToolset
+{
+    public function __construct(private readonly RunnerWeatherService $weather)
+    {
+        parent::__construct();
+    }
+
+    protected function screenshot(ToolsetCall $call, array $input): Screenshot
+    {
+        return new Screenshot('iVBORw0KGgo=');
+    }
+}
+
+test('a toolset class comes from the container, and its calls fire ToolCalled with the toolset\'s name', function () {
+    Event::fake([ToolCalled::class]);
+
+    // the computer page's screenshot call; the screenshot a PNG's signature
+    $fake = Anthropic::fake([
+        CreateResponse::fake(['stop_reason' => 'tool_use', 'content' => [['type' => 'tool_use', 'id' => 'toolu_017nJn3RgSCkTMwuZDb4uUov', 'name' => 'screenshot', 'toolset_name' => 'computer', 'input' => []]]]),
+        CreateResponse::fake(),
+    ]);
+
+    Anthropic::messages()->toolRunner(runnerParameters(), [RunnerDesktop::class])->runUntilDone();
+
+    [$first, $second] = array_map(fn ($request): array => $request->args()[0], $fake->sent(Messages::class));
+
+    expect($first['tools'][0]['type'])->toBe('computer_toolset_20260801')
+        ->and($second['messages'][0]['content'][0])->toMatchArray(['toolset_name' => 'computer', 'content' => [['type' => 'image', 'source' => ['type' => 'base64', 'media_type' => 'image/png', 'data' => 'iVBORw0KGgo=']]]]);
+
+    Event::assertDispatched(ToolCalled::class, fn (ToolCalled $event): bool => $event->name === 'screenshot' && $event->toolsetName === 'computer' && ! $event->isError);
+});
+
+class RunnerLockedDesktop extends ComputerToolset
+{
+    public function __construct()
+    {
+        parent::__construct(confirm: fn (ToolsetCall $call): bool => false);
+    }
+
+    protected function screenshot(ToolsetCall $call, array $input): Screenshot
+    {
+        return new Screenshot('iVBORw0KGgo=');
+    }
+}
+
+class RunnerBrokenDesktop extends ComputerToolset
+{
+    protected function screenshot(ToolsetCall $call, array $input): Screenshot
+    {
+        throw new ToolsetException('the display server is misconfigured');
+    }
+}
+
+test('a refused toolset call and one skipped after it fire ToolCalled too, and a ToolsetException stops the run unreported', function () {
+    Event::fake([ToolCalled::class]);
+    Exceptions::fake();
+
+    // the computer page's screenshot call, twice in one turn
+    $calls = CreateResponse::fake(['stop_reason' => 'tool_use', 'content' => [
+        ['type' => 'tool_use', 'id' => 'toolu_017nJn3RgSCkTMwuZDb4uUov', 'name' => 'screenshot', 'toolset_name' => 'computer', 'input' => []],
+        ['type' => 'tool_use', 'id' => 'toolu_01WkoTUvSHDzTBu2xnGk8Ep8', 'name' => 'screenshot', 'toolset_name' => 'computer', 'input' => []],
+    ]]);
+    Anthropic::fake([$calls, CreateResponse::fake(), $calls]);
+
+    Anthropic::messages()->toolRunner(runnerParameters(), [RunnerLockedDesktop::class])->runUntilDone();
+
+    Event::assertDispatched(ToolCalled::class, fn (ToolCalled $event): bool => $event->toolUseId === 'toolu_017nJn3RgSCkTMwuZDb4uUov' && $event->isError && $event->toolsetName === 'computer');
+    Event::assertDispatched(ToolCalled::class, fn (ToolCalled $event): bool => $event->toolUseId === 'toolu_01WkoTUvSHDzTBu2xnGk8Ep8' && $event->isError && $event->result['content'] === 'Not executed: an earlier computer action in this turn failed.');
+
+    expect(fn () => Anthropic::messages()->toolRunner(runnerParameters(), [RunnerBrokenDesktop::class])->runUntilDone())
+        ->toThrow(ToolsetException::class, 'misconfigured');
+
+    Event::assertDispatchedTimes(ToolCalled::class, 2);
+    Exceptions::assertNothingReported();
 });
