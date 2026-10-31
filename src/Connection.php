@@ -8,8 +8,8 @@ use Anthropic\Client;
 use Anthropic\Contracts\ClientContract;
 use Anthropic\Contracts\Resources\BatchesContract;
 use Anthropic\Contracts\Resources\CompletionsContract;
-use Anthropic\Contracts\Resources\FilesContract;
 use Anthropic\Laravel\Batches\PendingBatch;
+use Anthropic\Laravel\Resources\Files;
 use Anthropic\Laravel\Resources\Messages;
 use Anthropic\Laravel\Resources\Models;
 use Anthropic\Responses\Raw\RawResponse;
@@ -101,9 +101,12 @@ class Connection implements ClientContract
         return $this->client->batches();
     }
 
-    public function files(): FilesContract
+    /**
+     * The Files resource that takes an `UploadedFile` and streams to and from `Storage` disks.
+     */
+    public function files(): Files
     {
-        return $this->client->files();
+        return new Files($this->client->files());
     }
 
     /**

@@ -3,207 +3,124 @@ title: Files
 weight: 10
 ---
 
-Upload a document once and reference it by `file_id` on later Messages calls. Good for repeated PDFs and images, and for reading outputs the code execution tool or Skills produce.
-
-Anthropic currently flags this endpoint as beta on their side; the SDK sends the required header on every `Anthropic::files()` call, so there's nothing to configure.
+Upload a document once and reference it by `file_id` on later Messages calls. Good for repeated PDFs and images, and for reading outputs the code execution tool or Skills produce. The Files API is generally available, so no beta header is needed anywhere. If you put `files-api-2025-04-14` in `config('anthropic.beta')` or `ANTHROPIC_BETA` for an earlier version, take it out: with it, the Files calls keep the beta's shapes, and `expiresAt` stays `null`.
 
 ## Uploading a file
 
+Hand `upload()` the file from a request. It goes under the name it was uploaded with, any character the API refuses in a name (`?`, `:`, `|` and the like) turned into `_`, and the API works out its type:
+
 ```php
 use Anthropic\Laravel\Facades\Anthropic;
-use Illuminate\Support\Facades\Storage;
 
-$file = Anthropic::files()->upload([
-    'file' => Storage::disk('local')->readStream('contracts/lease.pdf'),
-]);
+$file = Anthropic::files()->upload(['file' => $request->file('pdf')]);
 
 $file->id;        // 'file_011CNha8iCJcU1wXNR6q4V8w'
 $file->filename;  // 'lease.pdf'
 $file->mimeType;  // 'application/pdf'
-$file->sizeBytes; // 1024000
+$file->sizeBytes; // 102400
 ```
 
-Any readable stream works: `fopen()` on a path, `Storage::readStream()` on a local disk, or a PSR-7 stream. The file's name on the API comes from the stream's path, so an uploaded file, or a remote disk's stream that may have no path, needs [one more step](#uploading-from-a-request). Max size is 500 MB per file, 500 GB per org.
-
-Keep the `id` on an Eloquent model so you can reuse it later:
+A file on a disk goes the same way, S3 included. Either way the bytes are copied into the request in chunks, which PHP keeps in memory up to 2 MB and in a temporary file beyond that, so a large file never sits in memory whole, though it needs room in the temp directory:
 
 ```php
+$file = Anthropic::files()->uploadFromDisk('s3', 'contracts/lease.pdf');
+```
+
+Add `expires_in_seconds` (3,600 to 7,776,000) to either and the API deletes the file's contents when the time's up: `uploadFromDisk('s3', $path, ['expires_in_seconds' => 86400])`, then `$file->expiresAt`. Max size is 500 MB per file, 1 TB per organization.
+
+## Keeping the ID on a model
+
+The `AsAnthropicFile` cast keeps a `file_id` column and reads it back as a file you can put in a message or act on:
+
+```php
+use Anthropic\Laravel\Casts\AsAnthropicFile;
+
 class Document extends Model
 {
-    protected $fillable = ['user_id', 'filename', 'anthropic_file_id'];
+    protected $fillable = ['anthropic_file'];
+
+    protected $casts = ['anthropic_file' => AsAnthropicFile::class];
 }
 
-$document = Document::create([
-    'user_id' => auth()->id(),
-    'filename' => $file->filename,
-    'anthropic_file_id' => $file->id,
-]);
+$document->update(['anthropic_file' => Anthropic::files()->upload(['file' => $request->file('pdf')])]);
+
+$document->anthropic_file->id;         // 'file_011CNha8iCJcU1wXNR6q4V8w'
+$document->anthropic_file->metadata(); // a FileResponse
+$document->anthropic_file->delete();
+$document->update(['anthropic_file' => null]);
 ```
 
-### Uploading from a request
-
-PHP stores an uploaded file under a temporary name such as `phpA1B2.tmp`, without the original file's extension, and the API would keep that as the file's name and miss its type. Open the temporary file and give the stream the original name, so the upload carries both:
-
-```php
-use GuzzleHttp\Psr7\Utils;
-
-$upload = $request->file('pdf');
-
-$file = Anthropic::files()->upload([
-    'file' => Utils::streamFor(fopen($upload->getRealPath(), 'r'), [
-        'metadata' => ['uri' => $upload->getClientOriginalName()],
-    ]),
-]);
-
-$file->filename; // 'lease.pdf'
-```
-
-The request then sends `filename="lease.pdf"` with `Content-Type: application/pdf`, read from the extension. The original name comes from the browser, so strip characters such as `"` from it, or validate the upload's name, before you pass it on.
+It takes a `FileResponse`, the file or its ID, and the model's array and JSON hold the ID. Its calls go through the default connection; `AsAnthropicFile::class.':support'` names another.
 
 ## Referencing a file in a message
-
-Drop the ID into a `document` content block. Note the `betas` key on the Messages call: the Messages endpoint also needs the Files API beta header when a `file_id` is referenced, and the SDK only auto-injects on `Anthropic::files()` calls. Pass it explicitly here:
 
 ```php
 $response = Anthropic::messages()->create([
     'model' => 'claude-opus-5-5',
     'max_tokens' => 1024,
-    'betas' => ['files-api-2025-04-14'],
     'messages' => [[
         'role' => 'user',
         'content' => [
             ['type' => 'text', 'text' => 'Summarise the key terms.'],
-            [
-                'type' => 'document',
-                'source' => [
-                    'type' => 'file',
-                    'file_id' => $document->anthropic_file_id,
-                ],
-            ],
+            $document->anthropic_file->block(),
         ],
     ]],
 ]);
 ```
 
-For images, swap `document` for `image`. Block and file-type pairing:
-
-| File type | Block |
-|-----------|-------|
-| PDF, plain text | `document` |
-| JPEG, PNG, GIF, WebP | `image` |
-| Code execution inputs (CSV, XLSX, JSON, etc.) | `container_upload` |
-
-If every Messages call in your app references uploaded files, skip the per-call `betas` and put the header on the global config instead:
-
-```php
-// config/anthropic.php
-'beta' => ['files-api-2025-04-14'],
-```
+`block()` gives a `document` block; `block('image')` for an image, `block('container_upload')` for a code execution input (CSV, XLSX, JSON and the like).
 
 ## Listing files
 
 ```php
-$response = Anthropic::files()->list(['limit' => 50]);
-
-foreach ($response->data as $file) {
-    $file->id;
+foreach (Anthropic::files()->iterate(['limit' => 100]) as $file) {
     $file->filename;
 }
 ```
 
-Pagination uses `limit` (default 20, max 1000), `after_id` with `lastId` to go forward, `before_id` with `firstId` to go back. `Anthropic::files()->iterate()` walks every page and yields one file at a time. The optional `scope_id` parameter filters by session.
-
-## Retrieving metadata
-
-```php
-$file = Anthropic::files()->retrieveMetadata($document->anthropic_file_id);
-
-$file->filename;
-$file->sizeBytes;
-$file->downloadable; // false for user-uploaded files
-$file->scope?->type; // 'session' if the file came from a session
-```
-
-Good for a nightly sync job that checks your Eloquent records against Anthropic's side and flags anything that's drifted.
+`list()` gives one page, its `nextPage` the next page's `page`. The old `after_id` and `before_id` cursors still work: such a list goes out with the Files API's former beta header and answers as it always did. With a Managed Agents beta in `betas`, `scope_id` filters by a session's files (the first one, `managed-agents-2026-04-01`, takes `after_id` and `before_id` too).
 
 ## Downloading a file
 
-Only files produced by the [code execution tool](https://platform.claude.com/docs/en/agents-and-tools/tool-use/code-execution-tool) or [Skills](https://platform.claude.com/docs/en/build-with-claude/skills-guide) can be downloaded. Files you upload yourself can't. Check `downloadable` first.
-
-`download()` returns raw bytes as a string:
+Only files produced by the [code execution tool](https://platform.claude.com/docs/en/agents-and-tools/tool-use/code-execution-tool) or [Skills](https://platform.claude.com/docs/en/build-with-claude/skills-guide) can be downloaded; check `downloadable` first. `downloadToDisk()` writes one onto a disk, through a temporary stream, so S3 gets the size it needs and a download that fails halfway leaves nothing behind:
 
 ```php
-use Illuminate\Support\Facades\Storage;
-
-$bytes = Anthropic::files()->download('file_011CPMxVD3fHLUhvTqtsQA5w');
-
-Storage::disk('local')->put('outputs/chart.png', $bytes);
+Anthropic::files()->downloadToDisk('file_011CPMxVD3fHLUhvTqtsQA5w', 's3', 'outputs/chart.png');
 ```
 
-For larger outputs, run the download inside a queued job and stream it to S3:
+`download()` returns the bytes as a string, and `downloadStream()` a PSR-7 stream. Under `Anthropic::fake()` both download helpers answer from a queued string and record a `download` call.
 
-```php
-class DownloadAnthropicFile implements ShouldQueue
-{
-    public function __construct(public string $fileId, public int $documentId) {}
+## Pruning old files
 
-    public function handle(): void
-    {
-        $bytes = Anthropic::files()->download($this->fileId);
+A workspace's files belong to every app and person sharing its key, the code execution tool's outputs included, so pruning asks you for the age:
 
-        $path = "anthropic-outputs/{$this->fileId}.bin";
-        Storage::disk('s3')->put($path, $bytes);
-
-        Document::find($this->documentId)->update(['storage_path' => $path]);
-    }
-}
+```bash
+php artisan anthropic:files:prune --days=30 --dry-run
+php artisan anthropic:files:prune --days=30 --force
 ```
 
-## Deleting a file
-
-```php
-Anthropic::files()->delete($document->anthropic_file_id);
-
-$document->update(['anthropic_file_id' => null]);
-```
-
-Deletes are permanent. In-flight Messages calls that already started may keep working briefly, but new requests using the same `file_id` get a 404.
+`--dry-run` lists what would go. Without `--force`, production asks first. `expires_in_seconds` at upload is the gentler way to keep the workspace tidy.
 
 ## Errors worth catching
 
 ```php
 use Anthropic\Exceptions\ErrorException;
-use GuzzleHttp\Psr7\Utils;
 use Illuminate\Support\Facades\Log;
 
-$upload = $request->file('pdf');
-
 try {
-    $file = Anthropic::files()->upload([
-        'file' => Utils::streamFor(fopen($upload->getRealPath(), 'r'), [
-            'metadata' => ['uri' => $upload->getClientOriginalName()],
-        ]),
-    ]);
+    $file = Anthropic::files()->upload(['file' => $request->file('pdf')]);
 } catch (ErrorException $e) {
-    Log::warning('Anthropic file upload failed', [
-        'type' => $e->getErrorType(),
-        'message' => $e->getMessage(),
-    ]);
+    Log::warning('Anthropic file upload failed', ['type' => $e->getErrorType(), 'message' => $e->getMessage()]);
 
     return back()->withErrors(['pdf' => 'Could not upload the document.']);
 }
 ```
 
-Common ones:
-
-- `404`: file ID doesn't exist or belongs to another workspace
-- `413`: file exceeds 500 MB
-- `403`: org is over the 500 GB storage cap
-- `400`: invalid filename (1 to 255 characters, no control characters, no `< > : " | ? * \ /`)
+Common ones: `404` for an ID that doesn't exist or belongs to another workspace, `413` past 500 MB, `400` over the 1 TB cap, and `400` for a name the API refuses when you build the `Upload` yourself.
 
 ## Rate limits
 
-Anthropic caps Files-related calls at roughly 100 per minute per org. If you're uploading in a loop, throttle with a queued job + rate-limited middleware:
+Anthropic caps Files calls at roughly 500 per minute. If you upload in a loop, throttle the queued job:
 
 ```php
 use Illuminate\Queue\Middleware\RateLimited;
@@ -212,14 +129,12 @@ public function middleware(): array
 {
     return [new RateLimited('anthropic-files')];
 }
-```
 
-```php
 // AppServiceProvider boot()
-RateLimiter::for('anthropic-files', fn () => Limit::perMinute(90));
+RateLimiter::for('anthropic-files', fn () => Limit::perMinute(450));
 ```
 
-Upload, list, metadata, download, and delete calls are all free. Tokens are only billed when the file is referenced in a Messages request.
+Every Files call is free. Tokens are billed only when a file is referenced in a Messages request.
 
 ---
 

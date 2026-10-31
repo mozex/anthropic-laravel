@@ -1,5 +1,21 @@
 # Upgrading
 
+## To 1.19.0
+
+This release requires `mozex/anthropic-php` 1.19. Read its [upgrade notes](https://github.com/mozex/anthropic-php/blob/main/UPGRADING.md#to-1190) as well.
+
+### The Files Beta Comes Out Of Your Config
+
+**Likelihood Of Impact: Medium**
+
+The Files API is generally available. If you put `files-api-2025-04-14` in `config('anthropic.beta')` or `ANTHROPIC_BETA`, as earlier versions of these docs said, take it out: with it, the Files calls keep the beta's shapes, and `expiresAt` stays `null`.
+
+### Anthropic::files() Returns The Package's Own Resource
+
+**Likelihood Of Impact: Low**
+
+`Anthropic::files()` and a connection's `files()` return `Anthropic\Laravel\Resources\Files`, which implements `FilesContract` and passes every call to the client's resource, as `messages()` and `models()` already did. Code typed against `FilesContract` keeps working. A check like `instanceof Anthropic\Resources\Files`, or `instanceof FilesTestResource` under the fake, is now false, and a parameter or property typed with either class throws a `TypeError`: type it `FilesContract`, and assert on the fake with `Anthropic::assertSent()`. A `Connection` subclass that declares `files()` returning `FilesContract` no longer loads.
+
 ## To 1.17.0
 
 This release requires `mozex/anthropic-php` 1.17. Read its [upgrade notes](https://github.com/mozex/anthropic-php/blob/main/UPGRADING.md#to-1170) as well.

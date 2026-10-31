@@ -8,6 +8,7 @@ use Anthropic\Exceptions\ErrorException;
 use Anthropic\Laravel\AnthropicManager;
 use Anthropic\Laravel\Connection;
 use Anthropic\Laravel\Facades\Anthropic;
+use Anthropic\Laravel\Resources\Files as LaravelFiles;
 use Anthropic\Laravel\Resources\Messages as LaravelMessages;
 use Anthropic\Laravel\Resources\Models as LaravelModels;
 use Anthropic\Laravel\ServiceProvider;
@@ -53,7 +54,7 @@ it('resolves resources', function () {
         ->and(Anthropic::messages())->toBeInstanceOf(LaravelMessages::class)
         ->and(Anthropic::models())->toBeInstanceOf(LaravelModels::class)
         ->and(Anthropic::batches())->toBeInstanceOf(Batches::class)
-        ->and(Anthropic::files())->toBeInstanceOf(Files::class);
+        ->and(Anthropic::files())->toBeInstanceOf(LaravelFiles::class);
 });
 
 test('a second fake in a container without the provider replaces the first', function () {

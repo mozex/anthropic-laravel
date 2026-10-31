@@ -531,25 +531,24 @@ foreach (Anthropic::batches()->results($id) as $individual) {
 
 ## Files
 
-Upload once, reference by `file_id` on later Messages calls. Good for repeated PDFs/images and for reading outputs the code execution tool or Skills produce. Anthropic flags it beta; the SDK auto-injects `anthropic-beta: files-api-2025-04-14` on every `Anthropic::files()` call, so callers do nothing.
+Upload once, reference by `file_id` on later Messages calls. Good for repeated PDFs/images and for reading outputs the code execution tool or Skills produce. The Files API is GA: no beta header anywhere, Messages calls referencing a `file_id` included.
 
 ```php
-$file = Anthropic::files()->upload(['file' => Storage::disk('local')->readStream('doc.pdf')]);
-Anthropic::files()->list(['limit' => 100]);
-Anthropic::files()->retrieveMetadata($fileId);
-Anthropic::files()->download($fileId);  // raw bytes, only for skills/code-execution outputs
+$file = Anthropic::files()->upload(['file' => $request->file('pdf')]);   // its client name made API-safe, type detected by the API
+$file = Anthropic::files()->uploadFromDisk('s3', 'contracts/a.pdf', ['expires_in_seconds' => 86400]);
+foreach (Anthropic::files()->iterate() as $file) {}                       // GA pages: nextPage -> page
+Anthropic::files()->downloadToDisk($fileId, 's3', 'out/chart.png');       // via a temp stream; only skills/code-execution outputs
 Anthropic::files()->delete($fileId);
 ```
 
-`FileResponse` fields: `id`, `type`, `filename`, `mimeType`, `sizeBytes`, `createdAt`, `downloadable` (nullable bool), `scope` (nullable `FileResponseScope` with `id` and `type: 'session'`).
+In plain PHP an upload is `Anthropic\ValueObjects\Upload::fromPath()`, `fromStream()` or `fromString()`, with its name (a bare `fopen()` of a temp file goes as `phpA1B2.tmp`). `AsAnthropicFile` casts a `file_id` column to an `AnthropicFile` (`id`, `block('document'|'image'|'container_upload')`, `metadata()`, `download()`, `downloadToDisk()`, `delete()`; set from a `FileResponse` or an ID; `:connection` argument). `php artisan anthropic:files:prune --days=30 [--dry-run] [--force]` deletes old files from the whole workspace. `after_id`/`before_id` still page through the old beta. `FileResponse` fields: `id`, `type`, `filename`, `mimeType`, `sizeBytes`, `createdAt`, `downloadable`, `expiresAt` (null when it doesn't expire), `scope`. Under `Anthropic::fake()` the download helpers answer from a queued string and record `download`.
 
-**Gotcha: referencing a `file_id` in a Messages call needs the beta on the Messages request too.** Messages is not Files-specific so the SDK doesn't auto-inject there. Pass `'betas' => ['files-api-2025-04-14']` on the Messages call, or set it globally in `config('anthropic.beta')` if every Messages call in the app references files.
+Referencing a `file_id` in a Messages call needs no beta:
 
 ```php
 Anthropic::messages()->create([
     'model' => 'claude-opus-5-5',
     'max_tokens' => 1024,
-    'betas' => ['files-api-2025-04-14'],
     'messages' => [[
         'role' => 'user',
         'content' => [
@@ -564,20 +563,11 @@ Block pairing: PDFs and plain text go into `document` blocks; images (`image/jpe
 
 User-uploaded files are NOT downloadable (`downloadable: false`). `download()` only works on files produced by Skills or code execution; calling it on a user upload throws `ErrorException` with type `invalid_request_error`.
 
-Uploading a request's file: PHP's temp file lacks the original extension (`phpA1B2.tmp`), so name the stream after the original file (sanitize the browser-supplied name), or the API stores the temp name and misses the type:
+Typical Laravel pattern: keep the ID in a column cast with `AsAnthropicFile`; when done, `$model->column->delete()` and null the column. `downloadToDisk()` writes an output to any disk, S3 included.
 
-```php
-$upload = $request->file('pdf');
+If `files-api-2025-04-14` is still in `config('anthropic.beta')`, take it out: with it the Files calls keep the beta's shapes and `expiresAt` stays null.
 
-Anthropic::files()->upload(['file' => \GuzzleHttp\Psr7\Utils::streamFor(
-    fopen($upload->getRealPath(), 'r'),
-    ['metadata' => ['uri' => $upload->getClientOriginalName()]],
-)]);
-```
-
-Typical Laravel pattern: store `anthropic_file_id` on an Eloquent model. When done with the file, call `Anthropic::files()->delete($id)` and null the column. For large downloads, queue a job that streams the bytes to S3.
-
-Rate limit: ~100 Files calls per minute per org. Throttle with `RateLimiter::for('anthropic-files', fn () => Limit::perMinute(90))` and a `RateLimited('anthropic-files')` middleware on the job.
+Rate limit: ~500 Files calls per minute. Throttle with `RateLimiter::for('anthropic-files', fn () => Limit::perMinute(450))` and a `RateLimited('anthropic-files')` middleware on the job.
 
 ## Error handling
 

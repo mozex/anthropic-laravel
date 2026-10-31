@@ -10,6 +10,7 @@ use Anthropic\Laravel\Commands\BatchesCommand;
 use Anthropic\Laravel\Commands\ChatCommand;
 use Anthropic\Laravel\Commands\CountTokensCommand;
 use Anthropic\Laravel\Commands\DoctorCommand;
+use Anthropic\Laravel\Commands\FilesPruneCommand;
 use Anthropic\Laravel\Commands\InstallCommand;
 use Anthropic\Laravel\Commands\MakeToolCommand;
 use Anthropic\Laravel\Commands\ModelsCommand;
@@ -75,6 +76,7 @@ class ServiceProvider extends BaseServiceProvider implements DeferrableProvider
                 ModelsCommand::class,
                 UsageCommand::class,
                 MakeToolCommand::class,
+                FilesPruneCommand::class,
             ]);
         }
     }
