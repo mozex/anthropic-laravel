@@ -181,6 +181,29 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Stored Conversations
+    |--------------------------------------------------------------------------
+    |
+    | Conversations kept in the database, every message as the JSON the API
+    | takes back. Publish and run the migration first: php artisan
+    | vendor:publish --tag=anthropic-conversation-migrations. Each turn locks
+    | its conversation on `lock_store` (one every server shares, such as
+    | redis) for `lock_seconds`, which must outlast the longest turn (a tool
+    | run's every request, a stream read to its end), and waits up to
+    | `wait_seconds` for another turn to finish. Conversations untouched for
+    | `prune_after_days` (0 keeps them all) are pruned by
+    | php artisan model:prune --model="Anthropic\Laravel\Conversations\Conversation".
+    */
+
+    'conversations' => [
+        'lock_store' => env('ANTHROPIC_CONVERSATIONS_LOCK_STORE'),
+        'lock_seconds' => env('ANTHROPIC_CONVERSATIONS_LOCK_SECONDS', 600),
+        'wait_seconds' => env('ANTHROPIC_CONVERSATIONS_WAIT_SECONDS', 10),
+        'prune_after_days' => env('ANTHROPIC_CONVERSATIONS_PRUNE_DAYS', 0),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Extra Headers
     |--------------------------------------------------------------------------
     |

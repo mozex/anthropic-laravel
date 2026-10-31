@@ -1,0 +1,527 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Anthropic\Laravel\Conversations;
+
+use Anthropic\Laravel\AnthropicManager;
+use Anthropic\Laravel\Casts\AsClaudeContent;
+use Anthropic\Laravel\Exceptions\ConversationChanged;
+use Anthropic\Laravel\Resources\Messages;
+use Anthropic\Laravel\Responses\StreamResponse;
+use Anthropic\Laravel\Threads\MessageThread;
+use Anthropic\Responses\Messages\CreateResponse;
+use Closure;
+use Illuminate\Contracts\Cache\Lock;
+use Illuminate\Contracts\Cache\LockProvider;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Prunable;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\MorphTo;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Date;
+use InvalidArgumentException;
+use Throwable;
+
+/**
+ * A conversation with Claude kept in the database (`anthropic_conversations`, its messages in
+ * `anthropic_conversation_messages`), every message as the exact JSON the API takes back, so a reply's thinking and its
+ * signature, tool and server tool blocks and compaction replay as they came. In replay mode each turn sends the whole
+ * history (every platform); in thread mode the API keeps it (the message threads beta), each turn sending only its new
+ * messages, and the stored history is what a lost thread is sent again from.
+ *
+ * Each turn holds a lock on the conversation (`anthropic.conversations.lock_store`) and checks its `turn` as it writes,
+ * so two turns at once never interleave: the second waits, and when a lock expired under a turn, the second of the two
+ * to finish throws `ConversationChanged` without writing, its request made.
+ *
+ * @property int $id
+ * @property string|null $anthropic_connection
+ * @property string $mode
+ * @property string $state
+ * @property int $turn
+ * @property int|null $forked_from_id
+ * @property int|null $forked_at
+ */
+class Conversation extends Model
+{
+    use Prunable;
+
+    /**
+     * Each turn sends the whole history.
+     */
+    public const REPLAY = 'replay';
+
+    /**
+     * The API keeps the history between turns (the `message-threads-2026-08-12` beta).
+     */
+    public const THREAD = 'thread';
+
+    protected $table = 'anthropic_conversations';
+
+    protected $guarded = [];
+
+    /**
+     * Starts a conversation: `$parameters` are `create()`'s fields, with `messages` as the start of its history.
+     *
+     * @param  array<string, mixed>  $parameters
+     * @param  string  $mode  `REPLAY`, or `THREAD` for the API to keep the history
+     * @param  string|null  $connection  the Anthropic connection its turns go through, the default one when null
+     */
+    public static function start(array $parameters, ?Model $owner = null, string $mode = self::REPLAY, ?string $connection = null): static
+    {
+        if (! in_array($mode, [self::REPLAY, self::THREAD], true)) {
+            throw new InvalidArgumentException("A conversation's mode is replay or thread, [{$mode}] given.");
+        }
+
+        // a request the API can't thread goes on with the whole history, which the conversation keeps anyway
+        $thread = self::resource($connection)->thread($parameters, continueUnthreaded: true);
+
+        if ($mode === self::REPLAY) {
+            $thread->stopThreading();
+        }
+
+        $state = $thread->toArray();
+        $conversation = static::query()->make(['anthropic_connection' => $connection, 'mode' => $mode, 'turn' => 0, 'state' => self::stateText($state)]);
+
+        if ($owner instanceof Model) {
+            $conversation->owner()->associate($owner);
+        }
+
+        $conversation->getConnection()->transaction(function () use ($conversation, $state): void {
+            $conversation->save();
+            $conversation->insertMessages($state['messages'], 0);
+        });
+
+        return $conversation;
+    }
+
+    /**
+     * @return MorphTo<Model, $this>
+     */
+    public function owner(): MorphTo
+    {
+        return $this->morphTo();
+    }
+
+    /**
+     * @return HasMany<ConversationMessage, $this>
+     */
+    public function messages(): HasMany
+    {
+        return $this->hasMany(ConversationMessage::class)->orderBy('position');
+    }
+
+    /**
+     * @return BelongsTo<self, $this>
+     */
+    public function forkedFrom(): BelongsTo
+    {
+        return $this->belongsTo(self::class, 'forked_from_id');
+    }
+
+    /**
+     * Sends a turn, `$message` (a user message's text, a message, or a list of them) after anything staged, and stores
+     * it with its reply.
+     *
+     * @param  array<array-key, mixed>|string|null  $message
+     * @param  array<string, mixed>  $parameters  fields of `create()` for this turn only
+     */
+    public function send(array|string|null $message = null, array $parameters = []): CreateResponse
+    {
+        return $this->turn(fn (MessageThread $thread): CreateResponse => $thread->send(self::message($message), $parameters));
+    }
+
+    /**
+     * Sends a turn as a stream, stored when the stream ends (with what arrived, when it ends early); the conversation
+     * stays locked until then.
+     *
+     * @param  array<array-key, mixed>|string|null  $message
+     * @param  array<string, mixed>  $parameters
+     */
+    public function stream(array|string|null $message = null, array $parameters = []): StreamResponse
+    {
+        return $this->turn(fn (MessageThread $thread, Closure $store): StreamResponse => $thread->sendStream(self::message($message), $parameters)->onEnd($store), streamed: true);
+    }
+
+    /**
+     * Runs the tool runner over the conversation until a reply makes no call, and stores every turn: `$message` first,
+     * when given. A run that fails partway keeps the turns it finished, without a reply whose calls went unanswered;
+     * run it again without a message to go on. The tools' definitions stay with the conversation, their handlers don't.
+     *
+     * @param  list<class-string|object|array<array-key, mixed>>  $tools
+     * @param  array<array-key, mixed>|string|null  $message
+     * @param  array<string, mixed>  $parameters  fields of `create()` for this run only
+     */
+    public function runTools(array $tools, array|string|null $message = null, array $parameters = [], ?int $maxIterations = null): CreateResponse
+    {
+        return $this->turn(function (MessageThread $thread) use ($tools, $message, $parameters, $maxIterations): CreateResponse {
+            // a thread keeps the system it was created with, so a run can't change it for itself alone
+            if ($thread->isThreading() && array_key_exists('system', $parameters)) {
+                throw new InvalidArgumentException('A threaded conversation keeps the system it started with: give it when the conversation starts.');
+            }
+
+            // the runner keeps its fields on the thread, so the run's own go back to what they were after it; the container
+            // its replies ran in stays, as a reply's does
+            $before = $thread->parameters();
+            $own = array_diff_key($parameters, ['messages' => true, 'container' => true]);
+
+            try {
+                return self::resource($this->anthropic_connection)
+                    ->toolRunner([...$parameters, 'messages' => self::messageList($message)], $tools, $maxIterations, thread: $thread)
+                    ->runUntilDone();
+            } finally {
+                $thread->update([...array_fill_keys(array_keys($own), null), ...array_intersect_key($before, $own)]);
+            }
+        }, keepsProgress: true);
+    }
+
+    /**
+     * A new conversation with this one's fields and history, its first `$at` messages when given, which starts a new
+     * thread on its first turn.
+     */
+    public function fork(?int $at = null): static
+    {
+        $state = $this->thread()->fork($at)->toArray();
+        $conversation = $this->replicate(['state', 'turn'])->setConnection($this->getConnectionName());
+        // replicate() copies the loaded relations, which are this conversation's messages and its own fork source
+        $conversation->setRelations(array_intersect_key($this->getRelations(), ['owner' => true]));
+        $conversation->fill(['state' => self::stateText($state), 'turn' => 0, 'forked_from_id' => $this->getKey(), 'forked_at' => count($state['messages'])]);
+
+        $conversation->getConnection()->transaction(function () use ($conversation, $state): void {
+            $conversation->save();
+            $conversation->insertMessages($state['messages'], 0);
+        });
+
+        return $conversation;
+    }
+
+    /**
+     * The conversation as a message thread, rebuilt from its rows, over its connection.
+     */
+    public function thread(): MessageThread
+    {
+        $messages = implode(',', $this->storedEntries());
+        $state = substr($this->freshState(), 0, -1).',"messages":['.$messages.']}';
+
+        return self::resource($this->anthropic_connection)->thread(continueUnthreaded: true)->restore($state);
+    }
+
+    /**
+     * The whole history, as a request's `messages` holds it.
+     *
+     * @return list<array<array-key, mixed>>
+     */
+    public function history(): array
+    {
+        return $this->thread()->messages();
+    }
+
+    /**
+     * Conversations untouched for `anthropic.conversations.prune_after_days` (0, the default, keeps them all).
+     *
+     * @return Builder<static>
+     */
+    public function prunable(): Builder
+    {
+        $days = config('anthropic.conversations.prune_after_days', 0);
+
+        if (! is_numeric($days) || (int) $days < 1) {
+            return static::query()->whereRaw('1 = 0');
+        }
+
+        return static::query()->where('updated_at', '<', Date::now()->subDays((int) $days));
+    }
+
+    /**
+     * The messages go with the conversation, whether or not the database cascades, and its forks lose the link.
+     */
+    protected function pruning(): void
+    {
+        // through the base query, so the forks keep their updated_at and their own turn to be pruned
+        static::query()->where('forked_from_id', $this->key())->toBase()->update(['forked_from_id' => null]);
+        $this->messages()->delete();
+    }
+
+    /**
+     * Runs a turn under the conversation's lock, then stores what it changed: a streamed one when its stream ends.
+     *
+     * @template T
+     *
+     * @param  Closure(MessageThread, Closure(): void): T  $turn
+     * @return T
+     */
+    private function turn(Closure $turn, bool $streamed = false, bool $keepsProgress = false): mixed
+    {
+        $lock = $this->lock();
+        $lock->block(self::seconds('wait_seconds', 10));
+        $release = true;
+
+        try {
+            // the turn as stored now, which another turn may have moved on since this model was read
+            $turnAt = static::query()->whereKey($this->key())->value('turn');
+            $turnAt = is_numeric($turnAt) ? (int) $turnAt : 0;
+            $thread = $this->thread();
+            $store = function () use ($thread, $turnAt, $lock): void {
+                try {
+                    $this->store($thread, $turnAt);
+                } finally {
+                    $lock->release();
+                }
+            };
+
+            $lastReply = $thread->lastMessage()?->id;
+
+            try {
+                $result = $turn($thread, $store);
+            } catch (Throwable $e) {
+                // the turns a failed tool run finished were billed, and their tools ran: keep them, once it has any; a run
+                // that failed before its first reply stores nothing, as a failed send() doesn't
+                if ($keepsProgress && $thread->lastMessage()?->id !== $lastReply) {
+                    rescue(fn () => $this->store(self::answered($thread), $turnAt));
+                }
+
+                throw $e;
+            }
+
+            if ($streamed) {
+                $release = false;
+            } else {
+                $this->store($thread, $turnAt);
+            }
+
+            return $result;
+        } finally {
+            if ($release) {
+                $lock->release();
+            }
+        }
+    }
+
+    /**
+     * Writes the thread's state and the messages it added, or its whole history when it no longer starts with the
+     * stored one (after a compaction), in one transaction that first moves `turn` on from the turn it loaded.
+     */
+    private function store(MessageThread $thread, int $turnAt): void
+    {
+        $state = $thread->toArray();
+
+        $this->getConnection()->transaction(function () use ($state, $turnAt): void {
+            $moved = static::query()->whereKey($this->getKey())->where('turn', $turnAt)->update([
+                'state' => self::stateText($state),
+                'turn' => $turnAt + 1,
+                'updated_at' => Date::now(),
+            ]);
+
+            if ($moved === 0) {
+                throw ConversationChanged::during($this->key());
+            }
+
+            // the rows the thread's history still starts with stay; the rest go (a partial reply sent again, a compaction)
+            $rows = $this->storedEntries();
+            $entries = array_map(self::entryOf(...), $state['messages']);
+            $kept = 0;
+
+            while ($kept < count($rows) && $kept < count($entries) && $rows[$kept] === $entries[$kept]) {
+                $kept++;
+            }
+
+            $this->messages()->where('position', '>=', $kept)->delete();
+            $this->insertMessages(array_slice($state['messages'], $kept), $kept, $turnAt + 1);
+        });
+
+        $this->forceFill(['state' => self::stateText($state), 'turn' => $turnAt + 1, 'updated_at' => Date::now()]);
+        $this->syncOriginal();
+        $this->unsetRelation('messages');
+    }
+
+    /**
+     * The thread without a last reply whose tool calls weren't answered, a history the API would refuse.
+     */
+    private static function answered(MessageThread $thread): MessageThread
+    {
+        $messages = $thread->messages();
+        $last = $messages[count($messages) - 1] ?? [];
+        $blocks = is_array($last['content'] ?? null) ? $last['content'] : [];
+        $calls = array_filter($blocks, fn (mixed $block): bool => is_array($block) && ($block['type'] ?? null) === 'tool_use');
+
+        if (($last['role'] ?? null) !== 'assistant' || $calls === []) {
+            return $thread;
+        }
+
+        return $thread->fork(count($messages) - 1);
+    }
+
+    /**
+     * @param  list<array<array-key, mixed>>  $messages
+     */
+    private function insertMessages(array $messages, int $from, int $turn = 0): void
+    {
+        if ($messages === []) {
+            return;
+        }
+
+        $now = Date::now();
+        $rows = [];
+        // on the conversation's connection, which `messages()` reads
+        $query = $this->messages()->getRelated()->newQuery();
+
+        foreach ($messages as $offset => $message) {
+            $response = is_array($message['response'] ?? null) ? $message['response'] : null;
+            $rows[] = [
+                'conversation_id' => $this->getKey(),
+                'position' => $from + $offset,
+                ...self::columns($message),
+                'response_id' => is_string($response['id'] ?? null) ? $response['id'] : null,
+                'model' => is_string($response['model'] ?? null) ? $response['model'] : null,
+                'stop_reason' => is_string($response['stop_reason'] ?? null) ? $response['stop_reason'] : null,
+                'turn' => $turn,
+                'created_at' => $now,
+            ];
+        }
+
+        // in chunks, under SQL Server's 2,100 bound parameters
+        foreach (array_chunk($rows, 100) as $chunk) {
+            $query->insert($chunk);
+        }
+    }
+
+    private function lock(): Lock
+    {
+        $store = config('anthropic.conversations.lock_store');
+        $cache = Cache::store(is_string($store) && $store !== '' ? $store : null)->getStore();
+
+        if (! $cache instanceof LockProvider) {
+            throw new InvalidArgumentException('A conversation turn needs a cache store that can lock (anthropic.conversations.lock_store): redis, memcached, database, dynamodb, file or array.');
+        }
+
+        return $cache->lock('anthropic:conversation:'.$this->key(), self::seconds('lock_seconds', 600));
+    }
+
+    private function key(): int|string
+    {
+        $key = $this->getKey();
+
+        return is_int($key) || is_string($key) ? $key : '';
+    }
+
+    private function freshState(): string
+    {
+        $state = static::query()->whereKey($this->getKey())->value('state');
+
+        return is_string($state) && $state !== '' ? $state : $this->state;
+    }
+
+    /**
+     * The stored messages in order, each as the JSON text of its entry in the thread's state.
+     *
+     * @return array<int, string>
+     */
+    private function storedEntries(): array
+    {
+        return $this->messages()->toBase()->get(['role', 'content', 'response', 'partial'])->map(fn (object $row): string => self::entryText($row))->all();
+    }
+
+    private static function seconds(string $key, int $default): int
+    {
+        $seconds = config("anthropic.conversations.{$key}", $default);
+
+        return is_numeric($seconds) ? max(1, (int) $seconds) : $default;
+    }
+
+    private static function resource(?string $connection): Messages
+    {
+        return app(AnthropicManager::class)->connection($connection)->messages();
+    }
+
+    /**
+     * @param  array<array-key, mixed>|string|null  $message
+     * @return array<array-key, mixed>|null
+     */
+    private static function message(array|string|null $message): ?array
+    {
+        return is_string($message) ? ['role' => 'user', 'content' => $message] : $message;
+    }
+
+    /**
+     * `$message` as a list of messages, as the tool runner takes them.
+     *
+     * @param  array<array-key, mixed>|string|null  $message
+     * @return list<mixed>
+     */
+    private static function messageList(array|string|null $message): array
+    {
+        $message = self::message($message);
+
+        return match (true) {
+            $message === null => [],
+            array_is_list($message) => $message,
+            default => [$message],
+        };
+    }
+
+    /**
+     * The thread's state without its messages, as the `state` column holds it.
+     *
+     * @param  array<string, mixed>  $state
+     */
+    private static function stateText(array $state): string
+    {
+        unset($state['messages']);
+
+        return AsClaudeContent::encode($state);
+    }
+
+    /**
+     * A message of the thread's state as the columns its row keeps.
+     *
+     * @param  array<array-key, mixed>  $message
+     * @return array{role: string, content: string, response: string|null, partial: bool}
+     */
+    private static function columns(array $message): array
+    {
+        $response = $message['response'] ?? null;
+
+        return [
+            'role' => is_string($message['role'] ?? null) ? $message['role'] : 'user',
+            'content' => AsClaudeContent::encode($message['content'] ?? null),
+            'response' => is_array($response) ? AsClaudeContent::encode($response) : null,
+            'partial' => ($message['partial'] ?? false) === true,
+        ];
+    }
+
+    /**
+     * A message of the thread's state as JSON text, as a row assembles it.
+     *
+     * @param  array<array-key, mixed>  $message
+     */
+    private static function entryOf(array $message): string
+    {
+        $columns = self::columns($message);
+
+        return self::entry($columns['role'], $columns['content'], $columns['response'], $columns['partial']);
+    }
+
+    private static function entryText(object $row): string
+    {
+        $role = property_exists($row, 'role') && is_string($row->role) ? $row->role : 'user';
+        $content = property_exists($row, 'content') && is_string($row->content) ? $row->content : 'null';
+        $response = property_exists($row, 'response') && is_string($row->response) ? $row->response : null;
+
+        return self::entry($role, $content, $response, property_exists($row, 'partial') && in_array($row->partial, [true, 1, '1'], true));
+    }
+
+    private static function entry(string $role, string $content, ?string $response, bool $partial): string
+    {
+        return '{"role":'.AsClaudeContent::encode($role).',"content":'.$content.($response === null ? '' : ',"response":'.$response).($partial ? ',"partial":true' : '').'}';
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    protected function casts(): array
+    {
+        return ['turn' => 'integer', 'forked_at' => 'integer'];
+    }
+}

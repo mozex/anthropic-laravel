@@ -25,6 +25,16 @@ afterEach(function () {
     file_put_contents(base_path('.env.example'), $this->envExample);
 
     @unlink(config_path('anthropic.php'));
+
+    // the migrations a publish by provider copied into the skeleton
+    $migrations = [
+        ...(glob(database_path('migrations/*_create_anthropic_requests_table.php')) ?: []),
+        ...(glob(database_path('migrations/*_create_anthropic_conversations_tables.php')) ?: []),
+    ];
+
+    foreach ($migrations as $migration) {
+        @unlink($migration);
+    }
 });
 
 function assertOpenedRepository(): void
@@ -41,6 +51,16 @@ it('publishes the config and adds the api key variable', function () {
 
     expect(config_path('anthropic.php'))->toBeFile()
         ->and(file_get_contents(base_path('.env.example')))->toContain('ANTHROPIC_API_KEY=');
+});
+
+it('publishes no migration: the ledger\'s and the conversations\' come by their own tags', function () {
+    $before = glob(database_path('migrations/*anthropic*')) ?: [];
+
+    $this->artisan('anthropic:install')
+        ->expectsConfirmation(STAR_QUESTION, 'no')
+        ->assertSuccessful();
+
+    expect(glob(database_path('migrations/*anthropic*')) ?: [])->toBe($before);
 });
 
 it('adds the optional variables commented out', function () {
@@ -96,7 +116,7 @@ it('names the keys a config published by an older release lacks', function () {
 
     $this->artisan('anthropic:install')
         ->expectsConfirmation(STAR_QUESTION, 'no')
-        ->expectsOutputToContain('File already exists, without auth_token, workspace_id, connect_timeout, max_retries, middleware, fallback_models, http, context, ledger, headers, connections, api_version, base_url.')
+        ->expectsOutputToContain('File already exists, without auth_token, workspace_id, connect_timeout, max_retries, middleware, fallback_models, http, context, ledger, conversations, headers, connections, api_version, base_url.')
         ->expectsOutputToContain('Copy them into config/anthropic.php from vendor/mozex/anthropic-laravel/config/anthropic.php.')
         ->assertSuccessful();
 });

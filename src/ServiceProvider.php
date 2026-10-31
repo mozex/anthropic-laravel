@@ -61,6 +61,10 @@ class ServiceProvider extends BaseServiceProvider implements DeferrableProvider
                 __DIR__.'/../database/migrations' => database_path('migrations'),
             ], 'anthropic-migrations');
 
+            $this->publishesMigrations([
+                __DIR__.'/../database/conversations' => database_path('migrations'),
+            ], 'anthropic-conversation-migrations');
+
             $this->commands([
                 InstallCommand::class,
                 DoctorCommand::class,

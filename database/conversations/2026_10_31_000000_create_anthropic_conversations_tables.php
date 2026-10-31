@@ -1,0 +1,53 @@
+<?php
+
+declare(strict_types=1);
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        Schema::create('anthropic_conversations', function (Blueprint $table) {
+            $table->id();
+            // Owners with UUID or ULID keys: nullableUuidMorphs() or nullableUlidMorphs() instead.
+            $table->nullableMorphs('owner');
+            $table->string('anthropic_connection')->nullable();
+            $table->string('mode', 16)->default('replay');
+            // The thread's fields and how its next turn is sent, as JSON text: never a json column, whose database can
+            // reorder the keys, and a request whose bytes change misses the prompt cache.
+            $table->longText('state');
+            $table->unsignedInteger('turn')->default(0);
+            // No foreign key: SQL Server refuses one that sets itself null; pruning clears it instead.
+            $table->unsignedBigInteger('forked_from_id')->nullable()->index();
+            $table->unsignedInteger('forked_at')->nullable();
+            $table->timestamps();
+            $table->index('updated_at');
+        });
+
+        Schema::create('anthropic_conversation_messages', function (Blueprint $table) {
+            $table->id();
+            $table->foreignId('conversation_id')->constrained('anthropic_conversations')->cascadeOnDelete();
+            $table->unsignedInteger('position');
+            $table->string('role', 16);
+            // The message's content and a reply's response around it, as the exact JSON text the API takes back.
+            $table->longText('content');
+            $table->longText('response')->nullable();
+            $table->boolean('partial')->default(false);
+            $table->string('response_id')->nullable();
+            $table->string('model')->nullable();
+            $table->string('stop_reason')->nullable();
+            $table->unsignedInteger('turn');
+            $table->timestamp('created_at')->nullable();
+            $table->unique(['conversation_id', 'position']);
+        });
+    }
+
+    public function down(): void
+    {
+        Schema::dropIfExists('anthropic_conversation_messages');
+        Schema::dropIfExists('anthropic_conversations');
+    }
+};

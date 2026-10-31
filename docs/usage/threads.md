@@ -51,6 +51,8 @@ return $thread->sendStream(['role' => 'user', 'content' => $request->input('mess
     ->toEventStream();
 ```
 
+To keep a conversation in your database instead, every turn locked and stored, see [stored conversations](./conversations.md).
+
 ## What it handles for you
 
 When the API has lost the thread or it was continued elsewhere, the turn goes again as a new thread with the whole history. The API keeps the `system` prompt and `tools` a thread was created with, so a turn that would continue the thread with different ones throws a `LogicException` before anything is sent.

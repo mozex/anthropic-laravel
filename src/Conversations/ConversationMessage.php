@@ -1,0 +1,56 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Anthropic\Laravel\Conversations;
+
+use Anthropic\Laravel\Casts\AsClaudeContent;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+
+/**
+ * One message of a stored conversation (`anthropic_conversation_messages`), at its `position`: its `content` as the
+ * exact JSON text the API takes back, and for a reply the rest of the response in `response`, its ID, model and stop
+ * reason beside it. `partial` marks a reply whose stream ended early.
+ *
+ * @property int $conversation_id
+ * @property int $position
+ * @property string $role
+ * @property mixed $content
+ * @property mixed $response
+ * @property bool $partial
+ * @property string|null $response_id
+ * @property string|null $model
+ * @property string|null $stop_reason
+ * @property int $turn
+ */
+class ConversationMessage extends Model
+{
+    public const UPDATED_AT = null;
+
+    protected $table = 'anthropic_conversation_messages';
+
+    protected $guarded = [];
+
+    /**
+     * @return BelongsTo<Conversation, $this>
+     */
+    public function conversation(): BelongsTo
+    {
+        return $this->belongsTo(Conversation::class);
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    protected function casts(): array
+    {
+        return [
+            'content' => AsClaudeContent::class,
+            'response' => AsClaudeContent::class,
+            'partial' => 'boolean',
+            'position' => 'integer',
+            'turn' => 'integer',
+        ];
+    }
+}

@@ -21,6 +21,7 @@ The Claude companion for Laravel. It puts the [Anthropic API](https://platform.c
   - [Messages](https://mozex.dev/docs/anthropic-laravel/v1/usage/messages)
   - [Streaming](https://mozex.dev/docs/anthropic-laravel/v1/usage/streaming)
   - [Message Threads](https://mozex.dev/docs/anthropic-laravel/v1/usage/threads)
+  - [Stored Conversations](https://mozex.dev/docs/anthropic-laravel/v1/usage/conversations)
   - [Tool Use](https://mozex.dev/docs/anthropic-laravel/v1/usage/tool-use)
   - [Structured Output](https://mozex.dev/docs/anthropic-laravel/v1/usage/structured-output)
   - [Thinking](https://mozex.dev/docs/anthropic-laravel/v1/usage/thinking)
@@ -81,6 +82,8 @@ Anthropic::assertSent(Messages::class, function (string $method, array $paramete
 **Named connections and tenant keys.** `Anthropic::connection('support')` gives a client of its own settings, `Anthropic::withApiKey($tenant->anthropic_key)` one for a key known only at runtime, and `Anthropic::organization()` the Admin API's. [See connections →](https://mozex.dev/docs/anthropic-laravel/v1/reference/configuration#connections)
 
 **Your logs, Telescope and Nightwatch see the calls.** Every request dispatches events without a credential in them, a logged API error carries its request ID, Context can carry the IDs into every log line, Telescope can record tagged entries, and Nightwatch picks the calls up on its own. [See the configuration docs →](https://mozex.dev/docs/anthropic-laravel/v1/reference/configuration#context)
+
+**Conversations in your database.** `$user->startClaudeConversation([...])->send('Hello')` stores every turn as the exact JSON the API takes back, so thinking signatures, tool calls and compaction replay as they came, and a lock keeps two requests from interleaving their turns. [See stored conversations →](https://mozex.dev/docs/anthropic-laravel/v1/usage/conversations)
 
 **A usage ledger of your own.** With `ANTHROPIC_LEDGER=true`, every billed call, stream and batch result writes its tokens to a table, billed to who `Anthropic::for($user, feature: 'summaries')` named, and `php artisan anthropic:usage` sums it by model, feature, user or day. `Anthropic::budget('user:'.$id)->perDay(200_000)->enforce()` (or the `anthropic.budget` route middleware) caps the tokens each user spends, refusing calls before they're sent. [See the usage ledger →](https://mozex.dev/docs/anthropic-laravel/v1/usage/usage-ledger) [See token budgets →](https://mozex.dev/docs/anthropic-laravel/v1/usage/token-budgets)
 

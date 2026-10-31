@@ -96,8 +96,10 @@ class InstallCommand extends Command
             'right' => 'File created.',
         ]);
 
+        // the config only: the ledger's and the conversations' migrations are published by their own tags, when wanted
         $this->callSilent('vendor:publish', [
             '--provider' => ServiceProvider::class,
+            '--tag' => 'anthropic-config',
         ]);
     }
 

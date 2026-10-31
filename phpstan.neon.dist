@@ -16,3 +16,7 @@ parameters:
         -
             identifier: trait.unused
             path: src/Livewire/InteractsWithClaudeStreams.php
+        # An app's model uses it, and the package ships none; its tests use it on a model of their own.
+        -
+            identifier: trait.unused
+            path: src/Conversations/HasClaudeConversations.php
