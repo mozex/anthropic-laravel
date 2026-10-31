@@ -42,6 +42,7 @@
     },
     "require-dev": {
         "larastan/larastan": "^3.0",
+        "laravel/mcp": "^1.1.2",
         "laravel/nightwatch": "^1.30.6",
         "laravel/pint": "^1.22.0",
         "laravel/telescope": "^5.26.0",
@@ -56,6 +57,7 @@
         "symfony/var-dumper": "^7.2.6"
     },
     "suggest": {
+        "laravel/mcp": "Turns an MCP client's tools into tool runner tools (Anthropic::mcpTools())",
         "laravel/nightwatch": "Records the client's requests as outgoing requests, attached on its own (http.nightwatch)",
         "laravel/telescope": "Records each request as a tagged client request entry (http.telescope)"
     },

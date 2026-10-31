@@ -34,6 +34,8 @@ use Throwable;
  * @method static \Anthropic\Laravel\Connection withApiKey(string $apiKey)
  * @method static \Anthropic\Laravel\Budgets\Budget budget(string $key)
  * @method static \Anthropic\Tools\Tool tool(string|object $tool, ?string $name = null, ?string $description = null, array<string, mixed> $options = [])
+ * @method static list<\Anthropic\Tools\Mcp\McpTool> mcpTools(\Laravel\Mcp\Client|string $client, array<string, mixed> $options = [])
+ * @method static \Anthropic\Tools\Mcp\McpServer mcpServer(string $server, ?string $token = null, ?string $name = null)
  * @method static \Anthropic\Laravel\AnthropicManager for(?\Illuminate\Database\Eloquent\Model $billable, ?string $feature = null)
  * @method static \Anthropic\Contracts\ClientContract organization()
  * @method static \Anthropic\Contracts\ClientContract enterprise()

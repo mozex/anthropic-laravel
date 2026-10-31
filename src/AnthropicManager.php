@@ -10,13 +10,22 @@ use Anthropic\Laravel\Exceptions\ApiKeyIsMissing;
 use Anthropic\Laravel\Ledger\Attribution;
 use Anthropic\Laravel\Schema\Schema;
 use Anthropic\Laravel\Testing\AnthropicFake;
+use Anthropic\Tools\Mcp\Mcp;
+use Anthropic\Tools\Mcp\McpServer;
+use Anthropic\Tools\Mcp\McpTool;
 use Anthropic\Tools\Tool;
 use Closure;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\JsonSchema\Types\Type;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\MultipleInstanceManager;
 use Illuminate\Support\Traits\Macroable;
 use InvalidArgumentException;
+use Laravel\Mcp\Client as McpClient;
+use Laravel\Mcp\Client\Primitives\Tool as McpClientTool;
+use Laravel\Mcp\Exceptions\ClientException as McpClientException;
+use Laravel\Mcp\Facades\Mcp as LaravelMcp;
+use RuntimeException;
 use SensitiveParameter;
 
 /**
@@ -173,6 +182,88 @@ class AnthropicManager extends MultipleInstanceManager
         $definition = class_exists($tool) || interface_exists($tool) ? $tool : $instance;
 
         return Tool::fromClass($definition, $name, $description, $options, $instance);
+    }
+
+    /**
+     * Tools for the tool runner from a laravel/mcp client, or the name it's registered or configured under: each tool
+     * the client lists and allows, its calls made through the client, so its auth and its mirrored parameters go with
+     * each one. The client connects to its server here, to list the tools. A tool the API would refuse (its name, or a
+     * schema that isn't an object's) is left out with a warning in the log, since a server can add one any day and it
+     * would fail every request.
+     *
+     * @param  array<string, mixed>  $options  every tool's other definition keys, as `Mcp::tool()` takes them
+     * @return list<McpTool>
+     */
+    public function mcpTools(McpClient|string $client, array $options = []): array
+    {
+        if (! class_exists(McpClient::class)) {
+            throw new InvalidArgumentException('Anthropic::mcpTools() reads an MCP client of laravel/mcp: composer require laravel/mcp.');
+        }
+
+        $client = is_string($client) ? LaravelMcp::client($client) : $client;
+        $tools = [];
+
+        foreach ($client->tools() as $tool) {
+            $refused = match (true) {
+                preg_match(Tool::NAME, $tool->name) !== 1 => 'the API takes a tool name of 1 to 128 letters, digits, underscores and hyphens',
+                ($tool->inputSchema['type'] ?? null) !== 'object' => 'its inputSchema is no object schema',
+                default => null,
+            };
+
+            if ($refused !== null) {
+                Log::warning("Anthropic::mcpTools() left out the [{$tool->name}] MCP tool: {$refused}.");
+
+                continue;
+            }
+
+            $tools[] = Mcp::tool(
+                ['name' => $tool->name, 'description' => $tool->description, 'inputSchema' => $tool->inputSchema],
+                fn (string $name, array $arguments): array => self::callMcpTool($tool, $arguments),
+                $options,
+            );
+        }
+
+        return $tools;
+    }
+
+    /**
+     * An MCP server for Claude's MCP connector, which calls it from Anthropic's side: a path of this app's (the route
+     * given to laravel/mcp's `Mcp::web()`, such as `/mcp/weather`) on `APP_URL`, never on the request's host, which the
+     * client sends and the token would go to; or a full URL. It must be public over https. The name is the path's last
+     * part unless given; the token, such as a short-lived Sanctum token, goes as the server's `authorization_token`.
+     */
+    public function mcpServer(string $server, #[SensitiveParameter] ?string $token = null, ?string $name = null): McpServer
+    {
+        $base = $this->config->get('app.url');
+        $base = is_string($base) ? $base : '';
+        $url = str_contains($server, '://') ? $server : rtrim($base, '/').'/'.ltrim($server, '/');
+
+        if (! str_starts_with(strtolower($url), 'https://')) {
+            throw new InvalidArgumentException("The MCP connector reaches a server only at a public https:// URL, and [{$server}] isn't one: set APP_URL to the app's public https address, or pass the full https URL.");
+        }
+
+        // a name given blank is the client's to refuse
+        $name ??= basename((string) parse_url($url, PHP_URL_PATH)) ?: throw new InvalidArgumentException("The MCP server at [{$server}] has no path to name it by: pass its name with name:.");
+
+        return new McpServer($url, $name, $token);
+    }
+
+    /**
+     * Calls an MCP tool through its client, and hands the result over in MCP's shape. A client's failure names the
+     * server's URL, which can hold a key, and Claude reads what a tool throws, so it's rethrown without it.
+     *
+     * @param  array<string, mixed>  $arguments
+     * @return array<string, mixed>
+     */
+    private static function callMcpTool(McpClientTool $tool, array $arguments): array
+    {
+        try {
+            $result = $tool->call($arguments);
+        } catch (McpClientException $exception) {
+            throw new RuntimeException("The [{$tool->name}] MCP tool's server failed the call.", previous: $exception);
+        }
+
+        return ['content' => $result->content, 'isError' => $result->isError, 'structuredContent' => $result->structuredContent];
     }
 
     /**

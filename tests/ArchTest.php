@@ -94,6 +94,11 @@ arch('the connection manager')
         'Anthropic\Tools\Tool',
         'Closure',
         'Illuminate\JsonSchema\Types\Type',
+        // Anthropic::mcpTools() and Anthropic::mcpServer()
+        'Anthropic\Tools\Mcp',
+        'Laravel\Mcp',
+        'Illuminate\Support\Facades\Log',
+        'RuntimeException',
     ]);
 
 arch('the client builder')

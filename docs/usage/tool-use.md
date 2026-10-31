@@ -200,6 +200,23 @@ Anthropic::messages()->toolRunner($parameters, [app()->make(Desktop::class, ['us
 
 Every call fires `ToolCalled` with the toolset's name, a refused or skipped one too. A member's exception answers Claude with `Error: <message>` but isn't reported, since the toolset catches it: report it in the driver, or watch `ToolCalled`'s `isError`. A setup or contract mistake (a `confirm` a toolset needs and lacks, a `browserState()` that throws, an `execute()` override returning the wrong type) stops the run with a `ToolsetException`; in a queued job that fails the job, and its retry runs the tools again. The [PHP docs' toolsets section](https://mozex.dev/docs/anthropic-php/v1/usage/tool-use#running-computer-and-browser-toolsets) has the hooks, the URL and file policies and the browser's `browser_state`.
 
+## MCP tools
+
+With [laravel/mcp](https://laravel.com/docs/13.x/mcp) installed, `Anthropic::mcpTools()` turns an MCP client's tools into runner tools. Pass a client, or the name it's registered or configured under (the `clients` in `config/mcp.php`):
+
+```php
+use Anthropic\Laravel\Facades\Anthropic;
+
+$reply = Anthropic::messages()->toolRunner($parameters, [
+    ...Anthropic::mcpTools('github'),
+    LookupOrder::class,
+])->runUntilDone();
+```
+
+Each call goes through the client, so its token or OAuth session and its timeout apply, and it fires `ToolCalled` like any tool. A client failure reaches Claude as `Error: The [x] MCP tool's server failed the call.`, without the server's URL, and the original goes to your error tracker; an error the server answers with goes with its own text. Listing the tools connects to the server, so build them where the run starts, not in a constructor that runs on every request. A tool the API can't take (`issues.list`, with its dot, or one without an object schema) is left out with a warning in the log; leave it out yourself with the client's `exceptTools()` or its `tools.except` config key. The second argument goes on every tool, so leave `cache_control` out of it: a request takes four breakpoints.
+
+`Anthropic::fake()` doesn't reach the MCP client, which still talks to its server. In tests, register a client of your own with `Laravel\Mcp\Facades\Mcp::registerClient()`, or, for a server reached by URL, fake its HTTP with `Http::fake()`. The [PHP docs' MCP section](https://mozex.dev/docs/anthropic-php/v1/usage/tool-use#tools-from-an-mcp-server) covers how results convert, and how prompts and resources become messages and content blocks.
+
 ## Reading tool calls
 
 When Claude decides to use a tool, the response contains `tool_use` content blocks:

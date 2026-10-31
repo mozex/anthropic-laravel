@@ -153,6 +153,30 @@ $response = Anthropic::messages()->create([
 ]);
 ```
 
+To let Claude call your own app's MCP server, one registered with laravel/mcp's `Mcp::web()`, `Anthropic::mcpServer()` builds both entries from its route. Hand it a short-lived Sanctum token:
+
+```php
+use Anthropic\Laravel\Facades\Anthropic;
+use Anthropic\Tools\Mcp\McpServer;
+
+// routes/ai.php: Mcp::web('/mcp/orders', OrdersServer::class)->middleware('auth:sanctum');
+$token = $request->user()->createToken('claude-mcp', ['orders:read'], now()->addMinutes(15))->plainTextToken;
+$orders = Anthropic::mcpServer('/mcp/orders', token: $token);
+
+$response = Anthropic::messages()->create([
+    'model' => 'claude-sonnet-5-5',
+    'max_tokens' => 1024,
+    'betas' => [McpServer::BETA],
+    'mcp_servers' => [$orders->toArray()],
+    'tools' => [$orders->toolset()],
+    'messages' => [['role' => 'user', 'content' => 'Where is my last order?']],
+]);
+```
+
+Claude calls the server from Anthropic's side, so it has to be public over https. `mcpServer()` puts the path on `APP_URL`, never on the request's host, which a client could set and the token would follow, and throws unless that's https. The server is named after the path's last part (`orders`) unless you pass `name:`; give a full URL its name, since many end in `/mcp`. Tests usually run with `APP_URL=http://localhost`, so a test that reaches `mcpServer()` sets `config(['app.url' => 'https://example.com'])` first.
+
+The token travels in the request body. The package's events and Telescope entries never carry it, but a queued job holding the server does, so make that job `ShouldBeEncrypted`. It's still a live credential: keep it short-lived and scoped to abilities your server's tools check with `tokenCan()`. Each request makes a token row, so schedule `sanctum:prune-expired` to clear the expired ones. The connector isn't covered by zero data retention.
+
 The calls come back as `mcp_tool_use` blocks (with `server_name`) and `mcp_tool_result` blocks (with `is_error`). Your code doesn't run them; they record what happened on the server. Under the newer `mcp-client-2026-09-15` header a response can also start with an `mcp_tool_listing` block, so don't assume `content[0]` is text.
 
 The advisor tool (`advisor_20260301`, beta) works the same way: it lets the model you call consult a stronger one, and its `advisor_tool_result` blocks go back to the API unchanged on later turns.
