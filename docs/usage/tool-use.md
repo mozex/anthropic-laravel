@@ -82,7 +82,7 @@ $results = collect($response->content)
 
 The definition is read from the class you name, and only the calls go to what the container resolves. So in a test, `$this->mock(GetWeather::class, fn ($mock) => $mock->shouldReceive('__invoke')->andReturn('15 degrees'))` keeps the tool's name and descriptions and answers from the mock. A name bound to an interface or an abstract class reads them from it, so put the `#[Description]`s there and keep its parameter names in the implementation.
 
-An `input_schema` option takes a schema array, an `Illuminate\JsonSchema` type, an array of types or validation rules, as [structured output](./structured-output.md) does (not a class: a tool class's input comes from its `__invoke()`), and the tool then gets the input as an array. Rules give their schema only: a rule no schema can say, such as `exists`, isn't checked for a tool, so validate inside it.
+An `input_schema` option takes a schema array, an `Illuminate\JsonSchema` type, an array of types or validation rules, as [structured output](./structured-output.md) does (not a class: a tool class's input comes from its `__invoke()`), and the tool then gets the input as an array. Rules give their schema only: a rule no schema can say, such as `exists`, isn't checked for a tool, and neither is a `decimal` field's `min`, `max`, `size` or `between` (the field is a string, and the schema gives the bound as a number), so validate inside it.
 
 ## Reading tool calls
 

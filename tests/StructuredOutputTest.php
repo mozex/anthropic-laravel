@@ -186,6 +186,14 @@ test('a rule the schema cannot say still fails the reply, and gets the retry', f
         ->and($fake->sent(Messages::class))->toHaveCount(2);
 });
 
+test('a decimal below its bound fails the rules and gets the retry', function () {
+    // composed: a price under the rule's minimum, then one above it
+    $fake = Anthropic::fake([structuredReply('{"price": "5.00"}'), structuredReply('{"price": "15.00"}')]);
+
+    expect(Anthropic::messages()->structured(structuredRequest(), ['price' => 'required|decimal:2|min:10']))->toBe(['price' => '15.00'])
+        ->and($fake->sent(Messages::class))->toHaveCount(2);
+});
+
 test('a reply that fails twice throws, and a refusal throws at once', function () {
     $invalid = '{"name": "John Smith", "email": "john@example.com", "plan_interest": "Enterprise"}';
     $fake = Anthropic::fake([structuredReply($invalid), structuredReply($invalid), structuredReply(stopReason: 'refusal')]);
@@ -321,6 +329,10 @@ test('rules give the schema the validator agrees with', function (array $rules, 
 })->with([
     'decimal, a string of its places' => [['price' => 'required|numeric|decimal:2'], ['price' => ['type' => 'string', 'pattern' => '^-?\d+\.\d{2}$']]],
     'decimal with a range' => [['price' => 'decimal:0,2'], ['price' => ['type' => 'string', 'pattern' => '^-?\d+(\.\d{1,2})?$']]],
+    'decimal with size rules, as the number bounds' => [['price' => 'required|decimal:2|min:10|max:500', 'cost' => 'decimal:0,2|between:1,99.5'], [
+        'price' => ['type' => 'string', 'pattern' => '^-?\d+\.\d{2}$', 'minimum' => 10, 'maximum' => 500],
+        'cost' => ['type' => 'string', 'pattern' => '^-?\d+(\.\d{1,2})?$', 'minimum' => 1, 'maximum' => 99.5],
+    ]],
     'array keys with their item rules' => [['options' => 'required|array:color,size', 'options.*' => 'required|string', 'options.size' => 'in:S,L'], ['options' => [
         'type' => 'object',
         'properties' => ['color' => ['type' => 'string'], 'size' => ['type' => 'string', 'enum' => ['S', 'L']]],
@@ -366,6 +378,7 @@ test('a reply in the shape those schemas ask for passes the rules at the first c
 })->with([
     // composed: a value of the shape each schema above asks for
     'decimal' => [['price' => 'required|numeric|decimal:2'], '{"price": "20.00"}'],
+    'decimal with a bound' => [['price' => 'required|decimal:2|min:10'], '{"price": "15.00"}'],
     'array keys' => [['options' => 'required|array:color,size', 'options.*' => 'string'], '{"options": {"color": "red", "size": "L"}}'],
     'in values as strings' => [['score' => 'required|numeric|in:0.5,1.0'], '{"score": "1.0"}'],
     'an array in' => [['ids' => 'required|array|in:1,2', 'ids.*' => 'integer'], '{"ids": [1, 2]}'],

@@ -162,8 +162,11 @@ class RulesSchema
             default => ['type' => $type ?? 'string'],
         };
 
+        // a `decimal` field is a string holding a number, and Laravel reads its size rules as the number's bounds
+        $sized = $schema['type'] === 'string' && in_array('decimal', $names, true) ? 'number' : $schema['type'];
+
         foreach ($rules as $rule) {
-            $schema = [...$schema, ...self::keywords($rule, $schema['type'])];
+            $schema = [...$schema, ...self::keywords($rule, $sized)];
         }
 
         if (is_array($schema['enum'] ?? null)) {
