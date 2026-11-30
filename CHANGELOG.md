@@ -2,6 +2,20 @@
 
 All notable changes to `anthropic-laravel` will be documented in this file.
 
+## 1.16.0 - 2026-11-30
+
+### What's Changed
+
+* Requires `mozex/anthropic-php` 1.16, with its structured output and tool definitions.
+* `Anthropic::messages()->structured($parameters, $schema)` asks for JSON matching a class, an `Illuminate\JsonSchema` type, a laravel/ai-style array of property types or a validation-rules array, and returns the class or the checked array. With rules, Laravel's validator checks the reply against every rule, including those no schema can say.
+* A reply that doesn't fit is tried once more, with the reply and what's wrong with it sent back. `retries` sets how many times (`0` for none).
+* `Anthropic::tool(GetWeather::class)` builds a tool from a class the container resolves, so its constructor can take dependencies. It takes an object or a closure too.
+* `php artisan make:anthropic-tool GetWeather` writes an invokable tool class in `app/Tools`.
+
+`UPGRADING.md` lists the changes that can affect code written against 1.15, such as a subclass of the package's Messages resource that declares `structured()`, or an `Anthropic::macro('tool', ...)`, which the new method now shadows.
+
+**Full Changelog**: https://github.com/mozex/anthropic-laravel/compare/1.15.0...1.16.0
+
 ## 1.15.0 - 2026-11-06
 
 ### What's Changed
