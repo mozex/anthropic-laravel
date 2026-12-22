@@ -165,10 +165,12 @@ test('a delivery whose signature verifies but that isn\'t an event is reported a
     Event::fake([WebhookReceived::class]);
 
     // composed: signed with the endpoint's secret, so a retry would read no better
-    $this->postAnthropicWebhook('{"type":"event"}')->assertNoContent();
+    $this->postAnthropicWebhook('{"type":"event","id":"whe_4f2a9c1e7b3d5a8f0e6c2b9d1a7f3e5c"}')->assertNoContent();
 
     Event::assertNotDispatched(WebhookReceived::class);
-    Exceptions::assertReported(fn (WebhookException $e): bool => str_contains($e->getMessage(), 'Error parsing webhook body'));
+    // the report is the only trace of the event, so it names it
+    Exceptions::assertReported(fn (WebhookException $e): bool => str_contains($e->getMessage(), 'whe_4f2a9c1e7b3d5a8f0e6c2b9d1a7f3e5c')
+        && str_contains((string) $e->getPrevious()?->getMessage(), 'Error parsing webhook body'));
 });
 
 test('a missing signing key is the app\'s error, not a 400', function () {

@@ -31,7 +31,8 @@ class VerifyWebhookSignature
         try {
             $request->attributes->set(WebhookEvent::class, Webhook::parseUnverified($request->getContent()));
         } catch (WebhookException $exception) {
-            report($exception);
+            $id = $request->headers->get('webhook-id');
+            report(new WebhookException("The webhook delivery [{$id}] is signed but isn't an event this package can read. It was acknowledged, so it won't be sent again.", previous: $exception));
 
             return new Response('', 204);
         }

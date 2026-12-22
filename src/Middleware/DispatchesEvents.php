@@ -37,8 +37,8 @@ use Throwable;
  * `RequestSending`, then `ResponseReceived`, or `RequestFailed` (and `RateLimited` on a 429). With `$laravelEvents`,
  * it also dispatches Laravel's own `RequestSending`, then `ResponseReceived` or `ConnectionFailed`, always as a pair,
  * which Telescope records. No event carries the API key, a token or another credential, in a header or a body (an MCP
- * server's `authorization_token`, the signing secret or the enrollment URL an answer gives), and only JSON bodies are
- * read. An event nobody listens to isn't built, except the `UsageRecorded` an enforced budget is charged from.
+ * server's `authorization_token`, a vault's, the signing secret or the enrollment URL an answer gives), and only JSON
+ * bodies are read. An event nobody listens to isn't built, except the `UsageRecorded` an enforced budget is charged from.
  */
 class DispatchesEvents
 {

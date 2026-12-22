@@ -30,8 +30,9 @@ class SkillsPushCommand extends Command
     protected $description = 'Uploads a skill\'s directory to the Skills API, as a new skill or a new version of one.';
 
     /**
-     * What the options that can't be blank take. An unset variable in a deploy script leaves one blank, which read as
-     * not given would create a new skill on every run, read the app's own directory or push to the default connection.
+     * What the options that can't be blank take. An unset variable in a deploy script leaves one blank, or without its
+     * value when it isn't quoted, which read as not given would create a new skill on every run, read the app's own
+     * directory or push to the default connection.
      */
     private const FILLED = [
         'skill' => 'the ID of the skill to push a new version of',
@@ -42,7 +43,7 @@ class SkillsPushCommand extends Command
     public function handle(AnthropicManager $manager): int
     {
         foreach (self::FILLED as $option => $takes) {
-            if ($this->option($option) !== null && self::filled($this->option($option)) === null) {
+            if (self::filled($this->option($option)) === null && $this->input->hasParameterOption("--{$option}", true)) {
                 $this->components->error("--{$option} takes {$takes}.");
 
                 return self::FAILURE;

@@ -359,6 +359,48 @@ test('no recorder keeps the credential an answer carries, and the caller still g
     'an enrollment URL' => ['user_profiles/uprof_011CZkZCu8hGbp5mYRQgUmz9/enrollment_url', ['type' => 'enrollment_url', 'url' => 'https://platform.claude.com/user-profiles/enrollment/M3J0bGJxZ2ppMnptbnB1', 'expires_at' => '2026-03-15T11:00:00Z'], 'url', 'M3J0bGJxZ2ppMnptbnB1'],
     // composed: the organization webhooks guide's endpoint, with the secret its create call answers
     'a webhook signing secret' => ['organizations/webhooks', ['id' => 'wep_011CZkZDf8HnUq2mTxRbVn4s', 'url' => 'https://example.com/anthropic-webhooks', 'name' => 'Enforcement actions', 'signing_secret' => 'whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw'], 'signing_secret', 'MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw'],
+    // the self-hosted environments reference's work item
+    'a work item\'s secret' => ['environments/env_01ABC/work/poll', ['id' => 'id', 'type' => 'work', 'secret' => 'secret', 'state' => 'queued'], 'secret', '"secret":"secret"'],
+]);
+
+test('no recorder keeps a credential on its way to a vault, while a schema or a boolean under its name stays', function (array $auth, array $masked) {
+    config(['anthropic.http.telescope' => true, 'anthropic.http.laravel_events' => true]);
+    Telescope::startRecording(false);
+    Http::fake(['api.anthropic.com/*' => Http::response(['type' => 'vault_credential', 'refresh_token' => true])]);
+    $sent = new ArrayObject;
+    Event::listen(fn (RequestSending $event) => $sent->append($event->body['auth']));
+    Event::listen(fn (LaravelRequestSending $event) => $sent->append($event->request->data()['auth']));
+
+    Anthropic::request('POST', 'vaults/vlt_01ABC/credentials', ['auth' => $auth]);
+
+    expect($sent->getArrayCopy())->toBe([$masked, $masked])
+        ->and(Telescope::$entriesQueue[0]->content['payload']['auth'])->toBe($masked)
+        ->and(Telescope::$entriesQueue[0]->content['response']['refresh_token'])->toBeTrue();
+    Http::assertSent(fn ($request): bool => $request['auth'] === $auth);
+})->with([
+    // the vaults guide's credentials
+    'OAuth' => [
+        ['type' => 'mcp_oauth', 'mcp_server_url' => 'https://mcp.slack.com/mcp', 'access_token' => 'xoxp-', 'refresh' => ['refresh_token' => 'xoxe-1-', 'token_endpoint_auth' => ['type' => 'client_secret_post', 'client_secret' => 'abc123']]],
+        ['type' => 'mcp_oauth', 'mcp_server_url' => 'https://mcp.slack.com/mcp', 'access_token' => '********', 'refresh' => ['refresh_token' => '********', 'token_endpoint_auth' => ['type' => 'client_secret_post', 'client_secret' => '********']]],
+    ],
+    'a bearer token' => [
+        ['type' => 'static_bearer', 'mcp_server_url' => 'https://mcp.linear.app/mcp', 'token' => 'lin_api_your_linear_key'],
+        ['type' => 'static_bearer', 'mcp_server_url' => 'https://mcp.linear.app/mcp', 'token' => '********'],
+    ],
+    'an environment variable' => [
+        ['type' => 'environment_variable', 'secret_name' => 'NOTION_API_KEY', 'secret_value' => 'ntn_your-secret-here'],
+        ['type' => 'environment_variable', 'secret_name' => 'NOTION_API_KEY', 'secret_value' => '********'],
+    ],
+    // composed: a secret of digits given as a number
+    'a number' => [
+        ['type' => 'environment_variable', 'secret_name' => 'NOTION_API_KEY', 'secret_value' => 987654],
+        ['type' => 'environment_variable', 'secret_name' => 'NOTION_API_KEY', 'secret_value' => '********'],
+    ],
+    // composed: a tool whose schema names a property as a credential's field
+    'a tool\'s schema' => [
+        ['properties' => ['access_token' => ['type' => 'string'], 'token' => ['type' => 'string']], 'token' => 'next'],
+        ['properties' => ['access_token' => ['type' => 'string'], 'token' => ['type' => 'string']], 'token' => 'next'],
+    ],
 ]);
 
 test('an answer without a credential reaches Laravel\'s events as it came, a url in it kept', function () {

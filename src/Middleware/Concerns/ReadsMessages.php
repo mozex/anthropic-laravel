@@ -24,14 +24,15 @@ trait ReadsMessages
 
     /**
      * The body fields that hold a credential, wherever they sit: the MCP connector's `mcp_servers[].authorization_token`,
-     * a batch's requests included, and the `signing_secret` a webhook endpoint is created with.
+     * a batch's requests included, the `signing_secret` a webhook endpoint is created with, and what a vault keeps.
      */
-    private const SECRET_FIELDS = ['authorization_token', 'signing_secret'];
+    private const SECRET_FIELDS = ['authorization_token', 'signing_secret', 'access_token', 'refresh_token', 'client_secret', 'secret_value'];
 
     /**
-     * The answers, by `type`, whose `url` is itself the credential: anyone holding it can act for the user profile.
+     * The field that holds a credential in objects of one `type` only: a user profile's link (anyone holding it can act
+     * for the profile), a vault's bearer token, a self-hosted environment's work item.
      */
-    private const SECRET_URLS = ['user_profile_action_url', 'enrollment_url'];
+    private const SECRETS_BY_TYPE = ['user_profile_action_url' => 'url', 'enrollment_url' => 'url', 'static_bearer' => 'token', 'work' => 'secret'];
 
     /**
      * The request without its credential headers, its URL without user info or a query string, where a gateway key may
@@ -72,7 +73,7 @@ trait ReadsMessages
         $stream->rewind();
 
         // Decoded only when a credential's mark is there, so a large body isn't decoded twice on every attempt.
-        foreach ([...self::SECRET_FIELDS, ...self::SECRET_URLS] as $mark) {
+        foreach ([...self::SECRET_FIELDS, ...array_keys(self::SECRETS_BY_TYPE)] as $mark) {
             if (! str_contains($raw, '"'.$mark.'"')) {
                 continue;
             }
@@ -92,17 +93,19 @@ trait ReadsMessages
     }
 
     /**
-     * The body with every credential masked, at any depth.
+     * The body with every credential masked, at any depth. Only text and numbers are: a tool's schema may name a
+     * property as one of the fields, and an answer says with a boolean whether a refresh token is there.
      *
      * @param  array<array-key, mixed>  $body
      * @return array<array-key, mixed>
      */
     private static function redacted(array $body): array
     {
-        $secrets = in_array($body['type'] ?? null, self::SECRET_URLS, true) ? [...self::SECRET_FIELDS, 'url'] : self::SECRET_FIELDS;
+        $type = $body['type'] ?? null;
+        $typed = is_string($type) ? (self::SECRETS_BY_TYPE[$type] ?? null) : null;
 
         foreach ($body as $key => $value) {
-            if ($value !== null && in_array($key, $secrets, true)) {
+            if ((is_string($value) || is_int($value) || is_float($value)) && ($key === $typed || in_array($key, self::SECRET_FIELDS, true))) {
                 $body[$key] = '********';
             } elseif (is_array($value)) {
                 $body[$key] = self::redacted($value);

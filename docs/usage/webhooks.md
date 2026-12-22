@@ -26,7 +26,7 @@ use Illuminate\Support\Facades\Route;
 Route::anthropicWebhooks(); // POST /anthropic/webhooks, named anthropic.webhooks
 ```
 
-The endpoint's URL is then `https://your-app.com/anthropic/webhooks` (in `routes/api.php` it gets the `/api` prefix). The route skips the CSRF check, since Anthropic sends no token, and answers a delivery whose signature doesn't verify, or that was signed more than five minutes ago, with a `400`. A missing or malformed signing key throws, so it shows up in your error tracking instead of as a stream of rejected deliveries. A signed delivery the package can't read as an event is reported there too and answered with a `204`, because a retry would read no better and Anthropic disables an endpoint that keeps failing. A `config/anthropic.php` published by an earlier release needs the `webhooks` array; `php artisan anthropic:install` names the keys yours lacks.
+The endpoint's URL is then `https://your-app.com/anthropic/webhooks` (in `routes/api.php` it gets the `/api` prefix). The route skips the CSRF check, since Anthropic sends no token, and answers a delivery whose signature doesn't verify, or that was signed more than five minutes ago, with a `400`. A missing or malformed signing key throws, so it shows up in your error tracking instead of as a stream of rejected deliveries. A signed delivery the package can't read as an event is reported there too, by its ID, and answered with a `204`, because a retry would read no better and Anthropic disables an endpoint that keeps failing. A `config/anthropic.php` published by an earlier release needs the `webhooks` array; `php artisan anthropic:install` names the keys yours lacks.
 
 ## Handling events
 
@@ -74,7 +74,7 @@ public function handle(WebhookReceived $received): void
 
 Store the key after the work, under the listener's own name. Stored first, a job that fails once would skip its own retry and the event would be lost.
 
-To verify deliveries on a route of your own, in `routes/api.php` (where there's no CSRF check), use the `anthropic.webhook` middleware and read the event from the request:
+To verify deliveries on a route of your own, in `routes/api.php` (where there's no CSRF check), use the `anthropic.webhook` middleware and read the event from the request. Only a verified event reaches the route:
 
 ```php
 use Anthropic\Webhooks\WebhookEvent;

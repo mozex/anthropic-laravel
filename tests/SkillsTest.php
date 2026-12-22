@@ -12,6 +12,7 @@ use Anthropic\Responses\Skills\SkillVersionResponse;
 use Anthropic\Responses\UserProfiles\UserProfileResponse;
 use Anthropic\ValueObjects\Upload;
 use Illuminate\Filesystem\FilesystemAdapter;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
 
@@ -180,6 +181,22 @@ test('anthropic:skills:push sends nothing for a blank argument or a directory wi
     // each would push the app's own directory, or to the default connection
     'a blank disk' => [['path' => 'financial_skill', '--disk' => ''], '--disk takes the name of a Storage disk.'],
     'a blank connection' => [['path' => 'financial_skill', '--connection' => ' '], '--connection takes the name of an Anthropic connection.'],
+]);
+
+test('anthropic:skills:push sends nothing for an option without its value, as an unquoted unset variable leaves it', function (string $command, string $message) {
+    Anthropic::fake();
+    Storage::fake('skills');
+    Storage::disk('skills')->put('financial_skill/SKILL.md', "---\nname: financial-skill\ndescription: Docs example skill.\n---\n");
+    $this->app->setBasePath(Storage::disk('skills')->path(''));
+
+    $exit = Artisan::call($command);
+
+    expect($exit)->toBe(1)->and(Artisan::output())->toContain($message);
+    Anthropic::assertNothingSent();
+})->with([
+    'skill' => ['anthropic:skills:push financial_skill --skill', '--skill takes the ID of the skill to push a new version of.'],
+    'disk' => ['anthropic:skills:push financial_skill --disk', '--disk takes the name of a Storage disk.'],
+    'connection' => ['anthropic:skills:push financial_skill --connection', '--connection takes the name of an Anthropic connection.'],
 ]);
 
 test('user profiles go through the facade', function () {
