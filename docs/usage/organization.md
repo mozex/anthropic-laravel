@@ -29,21 +29,36 @@ A queued listener on an event of your own removes someone from the organization 
 ```php
 use Anthropic\Laravel\Facades\Anthropic;
 use Illuminate\Contracts\Queue\ShouldQueue;
+use RuntimeException;
 
 class RemoveFromClaudeOrganization implements ShouldQueue
 {
     public function handle(EmployeeLeft $event): void
     {
-        $members = Anthropic::organization()->users()->list(['email' => $event->employee->email]);
+        $email = trim((string) $event->employee->email);
+
+        // a null email is no filter at all: the list would be everyone
+        if ($email === '') {
+            throw new RuntimeException("Employee {$event->employee->id} has no email to look up.");
+        }
+
+        $members = Anthropic::organization()->users()->list(['email' => $email]);
 
         foreach ($members->data as $member) {
-            Anthropic::organization()->users()->remove($member->id);
+            // jane@ finds jane+ops@ too: remove the exact address only
+            if (strcasecmp($member->email, $email) === 0) {
+                Anthropic::organization()->users()->remove($member->id);
+            }
         }
     }
 }
 ```
 
-Invites work the same way: `invites()->create(['email' => ..., 'role' => 'developer'])` when someone joins, `invites()->delete($id)` for one still pending.
+Keep both checks when you adapt it. The API's email filter ignores case and matches variants of an address, and a filter that's `null` or an empty list isn't sent, so the answer holds members you didn't ask for.
+
+The API can't remove a member with the admin role: the call fails, and the job with it, so change their role in the Console first. Someone's personal keys stop working when they're removed. Workspace keys keep working, whoever created them, so deactivate the ones they knew with `apiKeys()->update($id, ['status' => 'inactive'])`.
+
+Invites work the same way: `invites()->create(['email' => ..., 'role' => 'developer'])` when someone joins, `invites()->delete($id)` for one still pending. Someone who never accepted theirs isn't a member yet, so the listener above doesn't find them: delete the invite instead.
 
 ## A workspace per team
 
@@ -82,7 +97,7 @@ use Anthropic\Laravel\Facades\Anthropic;
 $workspaces = Anthropic::organization()->workspaces();
 
 $workspaces->members()->add($team->anthropic_workspace_id, [
-    'user_id' => $userId, // the member's user_... ID: users()->list(['email' => ...]) finds it
+    'user_id' => $userId, // the member's user_... ID, from users()->list(): compare the email as above
     'workspace_role' => 'workspace_developer',
 ]);
 
