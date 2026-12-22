@@ -49,8 +49,8 @@ return [
     |
     | Without an API key or auth token, the client takes short-lived OAuth
     | tokens: a profile the `ant` CLI and the official SDKs share, named
-    | here, or workload identity federation, with all four of the rule, the
-    | organization, the service account and an identity token set below.
+    | here, or workload identity federation, with the rule, the organization
+    | and an identity token set below (the service account is optional).
     | The token is fetched when a request needs one and kept until it nears
     | its expiry; under federation, `workspace_id` scopes the minted token.
     */

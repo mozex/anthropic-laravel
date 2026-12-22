@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Anthropic\Contracts\ClientContract;
 use Anthropic\Contracts\TokenProviderContract;
+use Anthropic\Exceptions\AuthenticationException;
 use Anthropic\Exceptions\InvalidArgumentException as ClientArgumentException;
 use Anthropic\Laravel\ClientBuilder;
 use Anthropic\Laravel\Exceptions\ApiKeyIsMissing;
@@ -244,7 +245,49 @@ test('the token is kept in the cache, so a connection built again exchanges no m
     expect($exchanges)->toHaveCount(1);
 });
 
-test('a 401 drops the kept token everywhere and sends once more with a fresh one', function (bool $encrypted) {
+test('connections with one federation block share one token, and another workspace has its own', function () {
+    $exchanges = [];
+    bindExchanges($exchanges, exchangeAnswer('sk-ant-oat01-shared'), exchangeAnswer('sk-ant-oat01-other'));
+    config(['anthropic.connections' => [
+        'long' => ['request_timeout' => 120],
+        'own' => ['federation' => config('anthropic.federation'), 'profile_directory' => ''],
+        'other' => ['workspace_id' => 'wrkspc_other'],
+    ]]);
+    Http::fake(['*' => Http::response(CreateResponse::fake()->toArray())]);
+
+    Anthropic::messages()->create(credentialsCall());
+
+    foreach (['long', 'own', 'other'] as $connection) {
+        Anthropic::connection($connection)->messages()->create(credentialsCall());
+    }
+
+    expect(sentTokens())->toBe(['Bearer sk-ant-oat01-shared', 'Bearer sk-ant-oat01-shared', 'Bearer sk-ant-oat01-shared', 'Bearer sk-ant-oat01-other'])
+        ->and($exchanges)->toHaveCount(2)
+        ->and(json_decode((string) $exchanges[1]['request']->getBody(), true)['workspace_id'])->toBe('wrkspc_other');
+});
+
+test('a 401 whose exchange is refused leaves the token for every process, and throws the API\'s own error', function () {
+    $exchanges = [];
+    // the identity token was good for one exchange
+    $reused = new Response(401, ['Content-Type' => 'application/json'], '{"type":"error","error":{"type":"authentication_error","message":"Authentication failed"}}');
+    bindExchanges($exchanges, exchangeAnswer('sk-ant-oat01-first'), $reused);
+    config(['anthropic.connections.wif' => ['request_timeout' => 30]]);
+    // the errors page: a 401 that "is not a problem with your credential"
+    Http::fake(['*' => Http::sequence()
+        ->push(['type' => 'error', 'error' => ['type' => 'authentication_error', 'message' => 'CORS requests are not allowed for this Organization because of its settings']], 401)
+        ->push(CreateResponse::fake()->toArray())]);
+
+    expect(fn () => Anthropic::connection('wif')->messages()->create(credentialsCall()))->toThrow(AuthenticationException::class, 'CORS requests are not allowed for this Organization');
+
+    // another process
+    Anthropic::forgetConnection('wif');
+    Anthropic::connection('wif')->messages()->create(credentialsCall());
+
+    expect(sentTokens())->toBe(['Bearer sk-ant-oat01-first', 'Bearer sk-ant-oat01-first'])
+        ->and($exchanges)->toHaveCount(2);
+});
+
+test('a 401 sends once more with another token, kept for every process', function (bool $encrypted) {
     $exchanges = [];
     bindExchanges($exchanges, exchangeAnswer('sk-ant-oat01-first'), exchangeAnswer('sk-ant-oat01-second'));
     $encrypted || config(['app.key' => null]);
@@ -339,16 +382,38 @@ test('a process without a token waits for another one\'s exchange and takes its 
         ->and(Cache::store('array')->lock('anthropic:token:test:refresh', 30)->get())->toBeTrue();
 });
 
-test('a 401 forgets the stored token only when it\'s the one refused', function () {
+test('a refused token another process replaced already is sent again with that one\'s', function () {
     $provider = countingTokens();
     $refusing = storedTokens($provider);
-    $refusing->fetchToken();
+    $refused = $refusing->fetchToken();
     // another process refreshed past its advisory point before this one's 401
     $this->travel(500)->seconds();
     storedTokens($provider)->fetchToken();
-    $refusing->invalidate();
 
-    expect($refusing->fetchToken()->token())->toBe('sk-ant-oat01-2')
+    expect($refusing->renew($refused))->toBeTrue()
+        ->and($refusing->fetchToken()->token())->toBe('sk-ant-oat01-2')
+        ->and($provider->calls)->toBe(2);
+});
+
+test('a refused token is replaced once by processes refused together', function () {
+    Sleep::fake(syncWithCarbon: true);
+    $provider = countingTokens();
+    $refused = storedTokens($provider)->fetchToken();
+    $held = Cache::store('array')->lock('anthropic:token:test:refresh', 30);
+    $held->get();
+    // the other process finishes its exchange while this one waits, the refused token stored till then
+    Sleep::whenFakingSleep(function () use (&$held, $provider, $refused): void {
+        if ($held !== null) {
+            $held->release();
+            $held = null;
+            storedTokens($provider)->renew($refused);
+        }
+    });
+
+    $waiting = storedTokens($provider);
+
+    expect($waiting->renew($refused))->toBeTrue()
+        ->and($waiting->fetchToken()->token())->toBe('sk-ant-oat01-2')
         ->and($provider->calls)->toBe(2);
 });
 
@@ -439,20 +504,20 @@ test('a federation profile sends no workspace header, the connection\'s neither'
 });
 
 test('half a federation block names what it lacks, and the exchange client must be one', function () {
-    config(['anthropic.federation.service_account_id' => null, 'anthropic.federation.identity_token' => null]);
+    config(['anthropic.federation.identity_token' => null]);
 
-    expect(fn () => Anthropic::messages())->toThrow(ApiKeyIsMissing::class, '[federation] block lacks service_account_id, identity_token_file or identity_token');
+    expect(fn () => Anthropic::messages())->toThrow(ApiKeyIsMissing::class, '[federation] block lacks identity_token_file or identity_token');
 
     // a named connection says so too
     config(['anthropic.connections.half' => ['federation' => ['rule_id' => 'fdrl_']]]);
 
-    expect(fn () => Anthropic::connection('half'))->toThrow(ApiKeyIsMissing::class, 'The Anthropic [half] connection\'s [federation] block lacks organization_id, service_account_id');
+    expect(fn () => Anthropic::connection('half'))->toThrow(ApiKeyIsMissing::class, 'The Anthropic [half] connection\'s [federation] block lacks organization_id, identity_token_file or identity_token');
 
     // laravel/ai's key doesn't stand in for it
     config(['ai.providers.anthropic.key' => 'sk-ant-laravel-ai']);
     app()->forgetInstance(ClientContract::class);
 
-    expect(fn () => Anthropic::connection('default')->messages())->toThrow(ApiKeyIsMissing::class, '[federation] block lacks service_account_id');
+    expect(fn () => Anthropic::connection('default')->messages())->toThrow(ApiKeyIsMissing::class, '[federation] block lacks identity_token_file or identity_token');
 
     config(['anthropic.federation' => ['rule_id' => 'fdrl_', 'organization_id' => '00000000-0000-0000-0000-000000000000', 'service_account_id' => 'svac_', 'identity_token' => 'eyJhbGciOiJSUzI1NiIs']]);
     app()->instance(ClientBuilder::EXCHANGE_HTTP_CLIENT, 'not a client');
@@ -488,8 +553,20 @@ test('a profile authenticates the client, and a named profile that\'s missing th
     expect(fn () => Anthropic::connection('missing')->messages())->toThrow(ClientArgumentException::class, 'The profile production is missing');
 });
 
-test('half a federation block is no credential', function () {
+test('federation needs no service account, since the rule names it', function () {
+    $exchanges = [];
+    bindExchange($exchanges);
+    // the unset variable's value
     config(['anthropic.federation.service_account_id' => null]);
+    Http::fake(['*' => Http::response(CreateResponse::fake()->toArray())]);
+
+    Anthropic::messages()->create(credentialsCall());
+
+    expect(json_decode((string) $exchanges[0]['request']->getBody(), true))->not->toHaveKey('service_account_id');
+});
+
+test('half a federation block is no credential', function (string $missing) {
+    config(["anthropic.federation.{$missing}" => null]);
 
     expect(ClientBuilder::hasCredential(config('anthropic')))->toBeFalse();
-});
+})->with(['rule_id', 'organization_id', 'identity_token']);

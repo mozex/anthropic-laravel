@@ -164,8 +164,8 @@ class ClientBuilder
 
     /**
      * The OAuth credentials the settings name: the `profile` (from `profile_directory`, else the client's own
-     * places), else workload identity federation with all four of the rule, the organization, the service account and
-     * an identity token; null without either. A named profile that's missing throws, and so does half a federation
+     * places), else workload identity federation with the rule, the organization and an identity token (the service
+     * account when it's set); null without either. A named profile that's missing throws, and so does half a federation
      * block. A federation token is kept in the app's cache, so every request, job and worker shares it, and is scoped
      * to its workspace when it's minted, so no workspace goes as the header; a login profile's token is in the
      * credentials file every process reads already, and its workspace, else the connection's, goes as the header.
@@ -209,8 +209,9 @@ class ClientBuilder
                 : Credentials::token($credentials->provider(), [...$credentials->headers(), 'anthropic-workspace-id' => $workspace], $credentials->baseUrl());
         }
 
-        // the key names what the token is for, never the identity token itself
-        $key = 'anthropic:token:'.hash('sha256', (string) json_encode([$connection, $profile, $config['profile_directory'] ?? null, $federation === null ? null : [...$federation, 'identity_token' => hash('sha256', (string) $federation['identity_token'])], $config['workspace_id'] ?? null]));
+        // the key names what the token is for, never the identity token itself: not the connection either, since those with
+        // the same block share the token, and an identity token can be good for one exchange
+        $key = 'anthropic:token:'.hash('sha256', (string) json_encode([$profile, self::nonBlankString($config['profile_directory'] ?? null), $federation === null ? null : [...$federation, 'identity_token' => hash('sha256', (string) $federation['identity_token'])], $workspace]));
 
         return Credentials::token(new CachedTokens($provider, $app->make(CacheFactory::class)->store(), fn (): Encrypter => $app->make(Encrypter::class), $key), $credentials->headers(), $credentials->baseUrl());
     }
@@ -272,7 +273,7 @@ class ClientBuilder
             return [];
         }
 
-        $missing = array_values(array_diff(['rule_id', 'organization_id', 'service_account_id'], $set));
+        $missing = array_values(array_diff(['rule_id', 'organization_id'], $set));
 
         if (array_intersect(['identity_token_file', 'identity_token'], $set) === []) {
             $missing[] = 'identity_token_file or identity_token';
@@ -282,10 +283,10 @@ class ClientBuilder
     }
 
     /**
-     * The `federation` block when all four are set, its blank values as null.
+     * The `federation` block when it's complete, its blank values as null.
      *
      * @param  array<array-key, mixed>  $config
-     * @return array{rule_id: string, organization_id: string, service_account_id: string, identity_token_file: ?string, identity_token: ?string}|null
+     * @return array{rule_id: string, organization_id: string, service_account_id: ?string, identity_token_file: ?string, identity_token: ?string}|null
      */
     private static function federation(array $config): ?array
     {
@@ -296,7 +297,7 @@ class ClientBuilder
         $file = self::nonBlankString($federation['identity_token_file'] ?? null);
         $token = self::nonBlankString($federation['identity_token'] ?? null);
 
-        if ($rule === null || $organization === null || $serviceAccount === null || ($file === null && $token === null)) {
+        if ($rule === null || $organization === null || ($file === null && $token === null)) {
             return null;
         }
 

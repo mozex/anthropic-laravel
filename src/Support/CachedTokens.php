@@ -21,9 +21,9 @@ use Throwable;
  * worker its named connections on every job, which an in-process cache alone would exchange again each time. One
  * process exchanges at a time (under a lock, when the store has them), since an identity token with a `jti` is good for
  * one exchange: while it does, the others go on with the stored token, and one without a token waits for it. A failed
- * refresh holds every process off for 10 seconds, as it does this one. A 401 forgets the stored token when it's the one
- * refused. The process keeps its own copy too, used whenever the store has none: no `APP_KEY`, a store out of reach or
- * keeping nothing, a token without an expiry.
+ * refresh holds every process off for 10 seconds, as it does this one. After a 401 another token takes the stored one's
+ * place, once there is one. The process keeps its own copy too, used whenever the store has none: no `APP_KEY`, a store
+ * out of reach or keeping nothing, a token without an expiry.
  *
  * @internal
  */
@@ -40,11 +40,6 @@ class CachedTokens extends TokenCache
     private const WAIT_SECONDS = 5;
 
     /**
-     * A hash of the token last given, so a 401 forgets the stored token only when it's that one.
-     */
-    private ?string $served = null;
-
-    /**
      * @param  Closure(): Encrypter  $encrypter  resolved on first use, so a client builds in an app without a key
      */
     public function __construct(
@@ -56,23 +51,10 @@ class CachedTokens extends TokenCache
         parent::__construct($provider);
     }
 
-    public function fetchToken(): AccessToken
-    {
-        $token = parent::fetchToken();
-        $this->served = hash('sha256', $token->token());
-
-        return $token;
-    }
-
     public function invalidate(): void
     {
-        $kept = $this->kept();
         parent::invalidate();
-
-        // another process may have stored a new one since
-        if ($kept !== null && hash('sha256', $kept[0]->token()) === $this->served) {
-            $this->quietly(fn (): bool => $this->cache->forget($this->key));
-        }
+        $this->quietly(fn (): bool => $this->cache->forget($this->key));
     }
 
     protected function kept(): ?array
@@ -103,10 +85,10 @@ class CachedTokens extends TokenCache
         }
     }
 
-    protected function refresh(): AccessToken
+    protected function refresh(?AccessToken $refused = null): AccessToken
     {
         $kept = $this->kept();
-        $usable = $kept !== null && ! $this->expiring($kept[0]) ? $kept[0] : null;
+        $usable = $kept !== null && ! $this->expiring($kept[0]) && $kept[0]->token() !== $refused?->token() ? $kept[0] : null;
 
         // another process's refresh failed moments ago: the kept token until it's tried again
         if ($usable !== null && $this->quietly(fn (): bool => $this->cache->has($this->key.':retry')) === true) {
@@ -125,7 +107,7 @@ class CachedTokens extends TokenCache
             // a token another process stored while this one waited
             $kept = $this->kept();
 
-            return $kept !== null && ! $this->due($kept[0], $kept[1]) ? $kept[0] : parent::refresh();
+            return $kept !== null && ! $this->due($kept[0], $kept[1]) && $kept[0]->token() !== $refused?->token() ? $kept[0] : parent::refresh($refused);
         } catch (Throwable $exception) {
             if ($usable !== null) {
                 $this->quietly(fn (): bool => $this->cache->put($this->key.':retry', true, self::RETRY_SECONDS));

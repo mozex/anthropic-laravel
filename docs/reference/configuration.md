@@ -70,7 +70,7 @@ ANTHROPIC_BETA=context-management-2025-06-27,extended-cache-ttl-2025-04-11
 | `ANTHROPIC_CONFIG_DIR` | The platform's own | The directory profiles are read from |
 | `ANTHROPIC_FEDERATION_RULE_ID` | None | Workload identity federation's rule (`fdrl_...`) |
 | `ANTHROPIC_ORGANIZATION_ID` | None | Your organization's UUID, for federation |
-| `ANTHROPIC_SERVICE_ACCOUNT_ID` | None | The service account the federated token acts as (`svac_...`) |
+| `ANTHROPIC_SERVICE_ACCOUNT_ID` | None | The service account the federated token acts as (`svac_...`), optional since the rule names it |
 | `ANTHROPIC_IDENTITY_TOKEN_FILE` | None | The absolute path of your identity provider's token |
 | `ANTHROPIC_IDENTITY_TOKEN` | None | The identity token itself, in place of the file |
 | `ANTHROPIC_ADMIN_KEY` | None | An Admin API key (`sk-ant-admin...`) for [`Anthropic::organization()`](../usage/organization.md) |

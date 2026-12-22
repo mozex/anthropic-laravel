@@ -36,7 +36,7 @@ class ApiKeyIsMissing extends InvalidArgumentException
      */
     public static function forFederation(string $name, array $missing): self
     {
-        return new self("The Anthropic [{$name}] connection's [federation] block lacks ".implode(', ', $missing).': workload identity federation needs the rule, the organization, the service account and an identity token.');
+        return new self("The Anthropic [{$name}] connection's [federation] block lacks ".implode(', ', $missing).': workload identity federation needs the rule, the organization and an identity token.');
     }
 
     /**

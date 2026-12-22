@@ -7,27 +7,30 @@ Without `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN`, the package authenticates
 
 ## Workload identity federation
 
-Set the four variables, and the workspace when your federation rule covers more than one:
+Set your federation rule, your organization and the identity token, and the workspace when the rule covers more than one:
 
 ```dotenv
 ANTHROPIC_FEDERATION_RULE_ID=fdrl_...
 ANTHROPIC_ORGANIZATION_ID=00000000-0000-0000-0000-000000000000
-ANTHROPIC_SERVICE_ACCOUNT_ID=svac_...
 ANTHROPIC_IDENTITY_TOKEN_FILE=/var/run/secrets/anthropic.com/token
 ANTHROPIC_WORKSPACE_ID=wrkspc_...
 ```
 
-They fill the `federation` block in `config/anthropic.php`. Your identity provider's token is exchanged for an Anthropic token on the first request, and kept in the app's cache, encrypted, so every request, job and worker sharing the cache store uses it (an app without `APP_KEY` keeps it in the process only). Two minutes before it expires, one worker exchanges again while the others go on with the cached token; if that exchange fails, the cached token keeps working until its last 30 seconds, and the next try comes 10 seconds later. With a store that can lock (Redis, Memcached, the database, DynamoDB, file or array), only one worker exchanges at a time, which matters because an identity token with a `jti` claim is good for one exchange. After a 401 it's exchanged again. Give the file as an absolute path: it's read on every exchange, so a projected token that rotates on disk is always current. All four must be set; with some missing, the package says which.
+They fill the `federation` block in `config/anthropic.php`. Your identity provider's token is exchanged for an Anthropic token on the first request, and kept in the app's cache, encrypted, so every request, job and worker sharing the cache store uses it (an app without `APP_KEY` keeps it in the process only). Two minutes before it expires, one worker exchanges again while the others go on with the cached token; if that exchange fails, the cached token keeps working until its last 30 seconds, and the next try comes 10 seconds later. With a store that can lock (Redis, Memcached, the database, DynamoDB, file or array), only one worker exchanges at a time, which matters because an identity token with a `jti` claim is good for one exchange. After a 401 it's exchanged again, and the request sent once more; if that exchange is refused, the cached token stays and you get the API's own error. Give the file as an absolute path: it's read on every exchange, so a projected token that rotates on disk is always current. With one of the three missing, the package says which. `ANTHROPIC_SERVICE_ACCOUNT_ID` is optional, since the rule names the account.
 
 `ANTHROPIC_IDENTITY_TOKEN` takes the token itself, for a platform that injects it as a variable. Its value is fixed when the config is cached or a worker boots, though, so once that token expires every exchange fails until you cache the config again or restart. For anything long-running, use the file.
 
-The minted token is scoped to `workspace_id`, so it isn't sent as a header, and `withOptions(['workspace_id' => ...])` can't switch it. A connection names its own workspace for a token of its own:
+The minted token is scoped to `workspace_id`, so it isn't sent as a header, and `withOptions(['workspace_id' => ...])` can't switch it. Connections with the same settings share one token. A connection for another workspace has a token of its own, so it exchanges on its own too: give it an identity token of its own, since one with a `jti` claim is refused the second time (or turn off `check_jti` on the issuer):
 
 ```php
 'connections' => [
     'staging' => [
         'workspace_id' => env('ANTHROPIC_STAGING_WORKSPACE_ID'),
-        'federation' => [/* the same four */],
+        'federation' => [
+            'rule_id' => env('ANTHROPIC_FEDERATION_RULE_ID'),
+            'organization_id' => env('ANTHROPIC_ORGANIZATION_ID'),
+            'identity_token_file' => env('ANTHROPIC_STAGING_IDENTITY_TOKEN_FILE'),
+        ],
     ],
 ],
 ```
