@@ -2,9 +2,11 @@
 
 declare(strict_types=1);
 
+use Anthropic\Contracts\TransporterContract;
 use Anthropic\Exceptions\NotFoundException;
 use Anthropic\Exceptions\PermissionDeniedException;
 use Anthropic\Exceptions\RateLimitException;
+use Anthropic\Exceptions\TransporterException;
 use Anthropic\Laravel\Casts\AsAnthropicFile;
 use Anthropic\Laravel\Facades\Anthropic;
 use Anthropic\Laravel\Files\AnthropicFile;
@@ -13,9 +15,13 @@ use Anthropic\Resources\Files;
 use Anthropic\Responses\Files\DeletedFileResponse;
 use Anthropic\Responses\Files\FileListResponse;
 use Anthropic\Responses\Files\FileResponse;
+use Anthropic\ValueObjects\Transporter\Response as TransporterResponse;
 use Anthropic\ValueObjects\Upload;
 use Carbon\CarbonInterval;
+use GuzzleHttp\Psr7\FnStream;
 use GuzzleHttp\Psr7\PumpStream;
+use GuzzleHttp\Psr7\Response;
+use GuzzleHttp\Psr7\Utils;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Filesystem\FilesystemAdapter;
 use Illuminate\Http\File;
@@ -146,6 +152,7 @@ test('a download reaches a disk with a size and a rewind, though its body has ne
 
         return $bytes;
     }));
+    $client->shouldReceive('retrieveMetadata')->with('file_011CNha8iCJcU1wXNR6q4V8w')->andReturn(FileResponse::fake(['size_bytes' => 11]));
     $disk = Mockery::mock(FilesystemAdapter::class);
     $disk->shouldReceive('writeStream')->once()->withArgs(fn (string $path, mixed $stream): bool => $path === 'out/chart.png'
         && is_resource($stream)
@@ -174,6 +181,23 @@ test('a download that fails halfway writes nothing to the disk', function () {
     expect(fn () => (new LaravelFiles($client))->downloadToDisk('file_011CNha8iCJcU1wXNR6q4V8w', 's3', 'out/chart.png'))
         ->toThrow(RuntimeException::class, 'Connection reset.');
 });
+
+test('a download cut off partway writes nothing to the disk', function (array $headers, string $exception) {
+    // what PHP's stream gives when the connection closes early: the bytes so far, then its end
+    $body = FnStream::decorate(Utils::streamFor('chart'), ['getSize' => fn (): ?int => null, 'isSeekable' => fn (): bool => false]);
+    $transporter = Mockery::mock(TransporterContract::class);
+    $transporter->shouldReceive('requestStream')->once()->andReturn(new Response(200, $headers, $body));
+    $transporter->shouldReceive('requestObject')->andReturn(TransporterResponse::from(FileResponse::fake(['size_bytes' => 11])->toArray(), []));
+    $disk = Mockery::mock(FilesystemAdapter::class);
+    $disk->shouldNotReceive('writeStream');
+    Storage::set('s3', $disk);
+
+    expect(fn () => (new LaravelFiles(new Files($transporter)))->downloadToDisk('file_011CNha8iCJcU1wXNR6q4V8w', 's3', 'out/chart.png'))
+        ->toThrow($exception, '5 of 11 bytes arrived');
+})->with([
+    'a body with its length' => [['Content-Length' => '11'], TransporterException::class],
+    'a body without one, by the file\'s size' => [[], RuntimeException::class],
+]);
 
 test('a file goes under a name the API takes, and an upload PHP refused or a file that\'s gone says so', function () {
     Anthropic::fake([FileResponse::fake(), FileResponse::fake(), FileResponse::fake(), FileResponse::fake(), FileResponse::fake()]);

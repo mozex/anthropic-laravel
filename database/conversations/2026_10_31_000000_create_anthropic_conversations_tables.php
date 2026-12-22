@@ -34,6 +34,8 @@ return new class extends Migration
             $table->string('role', 16);
             // The message's content and a reply's response around it, as the exact JSON text the API takes back.
             $table->longText('content');
+            // The message's other keys, such as a system message's clear_at.
+            $table->longText('extra')->nullable();
             $table->longText('response')->nullable();
             $table->boolean('partial')->default(false);
             $table->string('response_id')->nullable();

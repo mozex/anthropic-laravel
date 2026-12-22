@@ -76,7 +76,7 @@ class Files implements FilesContract
     /**
      * Downloads a file onto a `Storage` disk, through a temporary stream (in memory up to 2 MB, in a temporary file
      * beyond): a disk can need the size or a rewind, as S3's uploader does past 5 MB, which a download's body has
-     * neither of, and a download that fails halfway leaves nothing on the disk.
+     * neither of, and a download that fails or is cut off halfway leaves nothing on the disk.
      */
     public function downloadToDisk(string $fileId, string $disk, string $path): void
     {
@@ -85,11 +85,24 @@ class Files implements FilesContract
 
         try {
             $body = $this->downloadStream($fileId);
+            $size = $body->getSize();
+            $copied = 0;
 
             while (! $body->eof()) {
-                if (fwrite($buffer, $body->read(1048576)) === false) {
+                $bytes = $body->read(1048576);
+                $copied += strlen($bytes);
+
+                if (fwrite($buffer, $bytes) !== strlen($bytes)) {
                     throw new RuntimeException("The file [{$fileId}] couldn't be buffered for the [{$disk}] disk.");
                 }
+            }
+
+            // a body sent without its length (through a proxy, say) ends the same when it's cut off, so the file's own
+            // size tells
+            $size ??= $this->retrieveMetadata($fileId)->sizeBytes;
+
+            if ($copied < $size) {
+                throw new RuntimeException("The download of [{$fileId}] was cut off: {$copied} of {$size} bytes arrived.");
             }
 
             rewind($buffer);

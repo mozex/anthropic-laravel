@@ -63,6 +63,11 @@ class Conversation extends Model
     protected $guarded = [];
 
     /**
+     * The system prompt and the tools' definitions are in it, which a conversation returned as JSON would show the user.
+     */
+    protected $hidden = ['state'];
+
+    /**
      * Starts a conversation: `$parameters` are `create()`'s fields, with `messages` as the start of its history.
      *
      * @param  array<string, mixed>  $parameters
@@ -83,7 +88,9 @@ class Conversation extends Model
         }
 
         $state = $thread->toArray();
-        $conversation = static::query()->make(['anthropic_connection' => $connection, 'mode' => $mode, 'turn' => 0, 'state' => self::stateText($state)]);
+        // on the owner's database, where its `claudeConversations()` looks, unless the model has one of its own
+        $database = static::query()->getModel()->getConnectionName() ?? $owner?->getConnectionName();
+        $conversation = static::on($database)->make(['anthropic_connection' => $connection, 'mode' => $mode, 'turn' => 0, 'state' => self::stateText($state)]);
 
         if ($owner instanceof Model) {
             $conversation->owner()->associate($owner);
@@ -148,7 +155,8 @@ class Conversation extends Model
     /**
      * Runs the tool runner over the conversation until a reply makes no call, and stores every turn: `$message` first,
      * when given. A run that fails partway keeps the turns it finished, without a reply whose calls went unanswered;
-     * run it again without a message to go on. The tools' definitions stay with the conversation, their handlers don't.
+     * run it again without a message to go on. A run Claude refuses is taken back whole, as `send()` takes a refused
+     * message back. The tools' definitions stay with the conversation, their handlers don't.
      *
      * @param  list<class-string|object|array<array-key, mixed>>  $tools
      * @param  array<array-key, mixed>|string|null  $message
@@ -166,14 +174,22 @@ class Conversation extends Model
             // its replies ran in stays, as a reply's does
             $before = $thread->parameters();
             $own = array_diff_key($parameters, ['messages' => true, 'container' => true]);
+            $unrun = $thread->fork();
 
             try {
-                return self::resource($this->anthropic_connection)
+                $reply = self::resource($this->anthropic_connection)
                     ->toolRunner([...$parameters, 'messages' => self::messageList($message)], $tools, $maxIterations, thread: $thread)
                     ->runUntilDone();
             } finally {
                 $thread->update([...array_fill_keys(array_keys($own), null), ...array_intersect_key($before, $own)]);
             }
+
+            // what Claude refused stays out of the history, or every later turn that sends it is refused too
+            if ($reply->stop_reason === 'refusal') {
+                $thread->restore($unrun->toArray());
+            }
+
+            return $reply;
         }, keepsProgress: true);
     }
 
@@ -209,7 +225,8 @@ class Conversation extends Model
     }
 
     /**
-     * The whole history, as a request's `messages` holds it.
+     * The whole history, every reply as it came, each message in a request's shape. A request of your own takes
+     * `thread()->parameters()['messages']`, without what the API refuses to get back.
      *
      * @return list<array<array-key, mixed>>
      */
@@ -240,7 +257,7 @@ class Conversation extends Model
     protected function pruning(): void
     {
         // through the base query, so the forks keep their updated_at and their own turn to be pruned
-        static::query()->where('forked_from_id', $this->key())->toBase()->update(['forked_from_id' => null]);
+        $this->newQuery()->where('forked_from_id', $this->key())->toBase()->update(['forked_from_id' => null]);
         $this->messages()->delete();
     }
 
@@ -259,9 +276,9 @@ class Conversation extends Model
         $release = true;
 
         try {
-            // the turn as stored now, which another turn may have moved on since this model was read
-            $turnAt = static::query()->whereKey($this->key())->value('turn');
-            $turnAt = is_numeric($turnAt) ? (int) $turnAt : 0;
+            // the turn as stored now, which another turn may have moved on since this model was read; a conversation
+            // deleted since throws before its request is made
+            $turnAt = $this->storedRow()->firstOrFail(['turn'])->turn;
             $thread = $this->thread();
             $store = function () use ($thread, $turnAt, $lock): void {
                 try {
@@ -271,15 +288,17 @@ class Conversation extends Model
                 }
             };
 
-            $lastReply = $thread->lastMessage()?->id;
-
             try {
                 $result = $turn($thread, $store);
             } catch (Throwable $e) {
                 // the turns a failed tool run finished were billed, and their tools ran: keep them, once it has any; a run
                 // that failed before its first reply stores nothing, as a failed send() doesn't
-                if ($keepsProgress && $thread->lastMessage()?->id !== $lastReply) {
-                    rescue(fn () => $this->store(self::answered($thread), $turnAt));
+                if ($keepsProgress) {
+                    rescue(function () use ($thread, $turnAt): void {
+                        if ($this->isNew($thread->lastMessage())) {
+                            $this->store(self::answered($thread), $turnAt);
+                        }
+                    });
                 }
 
                 throw $e;
@@ -300,6 +319,15 @@ class Conversation extends Model
     }
 
     /**
+     * Whether a run got this reply, rather than an earlier turn: a run that tries a cut reply's turn again takes that
+     * reply off the thread first, and its row has to stay when the run fails.
+     */
+    private function isNew(?CreateResponse $reply): bool
+    {
+        return $reply instanceof CreateResponse && $this->messages()->toBase()->useWritePdo()->where('response_id', $reply->id)->doesntExist();
+    }
+
+    /**
      * Writes the thread's state and the messages it added, or its whole history when it no longer starts with the
      * stored one (after a compaction), in one transaction that first moves `turn` on from the turn it loaded.
      */
@@ -308,7 +336,7 @@ class Conversation extends Model
         $state = $thread->toArray();
 
         $this->getConnection()->transaction(function () use ($state, $turnAt): void {
-            $moved = static::query()->whereKey($this->getKey())->where('turn', $turnAt)->update([
+            $moved = $this->storedRow()->where('turn', $turnAt)->update([
                 'state' => self::stateText($state),
                 'turn' => $turnAt + 1,
                 'updated_at' => Date::now(),
@@ -327,12 +355,18 @@ class Conversation extends Model
                 $kept++;
             }
 
-            $this->messages()->where('position', '>=', $kept)->delete();
+            // only when there are any: on MySQL, a delete that finds no row locks the gap where other conversations'
+            // turns insert theirs, and two of them would deadlock
+            if ($kept < count($rows)) {
+                $this->messages()->where('position', '>=', $kept)->delete();
+            }
+
             $this->insertMessages(array_slice($state['messages'], $kept), $kept, $turnAt + 1);
-        });
+        }, attempts: 3);
 
         $this->forceFill(['state' => self::stateText($state), 'turn' => $turnAt + 1, 'updated_at' => Date::now()]);
-        $this->syncOriginal();
+        // these alone: what the app set on the model and hasn't saved is still to save
+        $this->syncOriginalAttributes(['state', 'turn', 'updated_at']);
         $this->unsetRelation('messages');
     }
 
@@ -396,7 +430,9 @@ class Conversation extends Model
             throw new InvalidArgumentException('A conversation turn needs a cache store that can lock (anthropic.conversations.lock_store): redis, memcached, database, dynamodb, file or array.');
         }
 
-        return $cache->lock('anthropic:conversation:'.$this->key(), self::seconds('lock_seconds', 600));
+        // with the database (null for a connection that leaves it to the server), since another one, such as another
+        // tenant's, has a conversation of the same ID
+        return $cache->lock('anthropic:conversation:'.md5((string) $this->getConnection()->getDatabaseName()).':'.$this->key(), self::seconds('lock_seconds', 600));
     }
 
     private function key(): int|string
@@ -406,9 +442,20 @@ class Conversation extends Model
         return is_int($key) || is_string($key) ? $key : '';
     }
 
+    /**
+     * This conversation's row, on the database the model came from, never a read replica's copy, which can lag behind
+     * the last turn.
+     *
+     * @return Builder<static>
+     */
+    private function storedRow(): Builder
+    {
+        return $this->newQuery()->whereKey($this->getKey())->useWritePdo();
+    }
+
     private function freshState(): string
     {
-        $state = static::query()->whereKey($this->getKey())->value('state');
+        $state = $this->storedRow()->value('state');
 
         return is_string($state) && $state !== '' ? $state : $this->state;
     }
@@ -420,7 +467,7 @@ class Conversation extends Model
      */
     private function storedEntries(): array
     {
-        return $this->messages()->toBase()->get(['role', 'content', 'response', 'partial'])->map(fn (object $row): string => self::entryText($row))->all();
+        return $this->messages()->toBase()->useWritePdo()->get(['role', 'content', 'extra', 'response', 'partial'])->map(fn (object $row): string => self::entryText($row))->all();
     }
 
     private static function seconds(string $key, int $default): int
@@ -477,15 +524,17 @@ class Conversation extends Model
      * A message of the thread's state as the columns its row keeps.
      *
      * @param  array<array-key, mixed>  $message
-     * @return array{role: string, content: string, response: string|null, partial: bool}
+     * @return array{role: string, content: string, extra: string|null, response: string|null, partial: bool}
      */
     private static function columns(array $message): array
     {
         $response = $message['response'] ?? null;
+        $extra = array_diff_key($message, ['role' => true, 'content' => true, 'response' => true, 'partial' => true]);
 
         return [
             'role' => is_string($message['role'] ?? null) ? $message['role'] : 'user',
             'content' => AsClaudeContent::encode($message['content'] ?? null),
+            'extra' => $extra === [] ? null : AsClaudeContent::encode($extra),
             'response' => is_array($response) ? AsClaudeContent::encode($response) : null,
             'partial' => ($message['partial'] ?? false) === true,
         ];
@@ -500,21 +549,27 @@ class Conversation extends Model
     {
         $columns = self::columns($message);
 
-        return self::entry($columns['role'], $columns['content'], $columns['response'], $columns['partial']);
+        return self::entry($columns['role'], $columns['content'], $columns['extra'], $columns['response'], $columns['partial']);
     }
 
     private static function entryText(object $row): string
     {
         $role = property_exists($row, 'role') && is_string($row->role) ? $row->role : 'user';
         $content = property_exists($row, 'content') && is_string($row->content) ? $row->content : 'null';
+        $extra = property_exists($row, 'extra') && is_string($row->extra) ? $row->extra : null;
         $response = property_exists($row, 'response') && is_string($row->response) ? $row->response : null;
 
-        return self::entry($role, $content, $response, property_exists($row, 'partial') && in_array($row->partial, [true, 1, '1'], true));
+        return self::entry($role, $content, $extra, $response, property_exists($row, 'partial') && in_array($row->partial, [true, 1, '1'], true));
     }
 
-    private static function entry(string $role, string $content, ?string $response, bool $partial): string
+    private static function entry(string $role, string $content, ?string $extra, ?string $response, bool $partial): string
     {
-        return '{"role":'.AsClaudeContent::encode($role).',"content":'.$content.($response === null ? '' : ',"response":'.$response).($partial ? ',"partial":true' : '').'}';
+        return '{"role":'.AsClaudeContent::encode($role)
+            // a system message can hold no content, only its `output_config`
+            .($content === 'null' ? '' : ',"content":'.$content)
+            .($extra === null ? '' : ','.substr($extra, 1, -1))
+            .($response === null ? '' : ',"response":'.$response)
+            .($partial ? ',"partial":true' : '').'}';
     }
 
     /**

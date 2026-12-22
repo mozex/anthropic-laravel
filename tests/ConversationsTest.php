@@ -12,10 +12,12 @@ use Anthropic\Laravel\ServiceProvider;
 use Anthropic\Resources\Messages;
 use Anthropic\Responses\Messages\CreateResponse;
 use Anthropic\Responses\Messages\CreateStreamedResponse;
+use Anthropic\Responses\Messages\StreamResponse;
 use Anthropic\Testing\Blocks;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Contracts\Cache\Store;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -85,6 +87,11 @@ function conversationTimeResult(): array
     return ['role' => 'user', 'content' => [['type' => 'tool_result', 'tool_use_id' => 'toolu_01T1x1fJ34qAmk2tNTrN7Up6', 'content' => '12:00']]];
 }
 
+function conversationLockName(Conversation $conversation): string
+{
+    return 'anthropic:conversation:'.md5($conversation->getConnection()->getDatabaseName()).':'.$conversation->id;
+}
+
 beforeEach(function () {
     config(['anthropic.api_key' => 'sk-ant-test']);
     Anthropic::fake();
@@ -134,10 +141,10 @@ test('a streamed turn is stored when its stream ends, the conversation locked un
     $conversation = Conversation::start(conversationParameters());
 
     $stream = $conversation->stream('Hello');
-    $locked = ! Cache::lock('anthropic:conversation:'.$conversation->id, 1)->get();
+    $locked = ! Cache::lock(conversationLockName($conversation), 1)->get();
     $text = $stream->finalText();
-    $released = Cache::lock('anthropic:conversation:'.$conversation->id, 1)->get();
-    Cache::lock('anthropic:conversation:'.$conversation->id)->forceRelease();
+    $released = Cache::lock(conversationLockName($conversation), 1)->get();
+    Cache::lock(conversationLockName($conversation))->forceRelease();
 
     // a stream dropped unread lets the conversation go, its message taken back, as a thread takes it
     $dropped = $conversation->stream('And again');
@@ -146,7 +153,7 @@ test('a streamed turn is stored when its stream ends, the conversation locked un
     expect($locked)->toBeTrue()
         ->and($text)->toBe('Hello!')
         ->and($released)->toBeTrue()
-        ->and(Cache::lock('anthropic:conversation:'.$conversation->id, 1)->get())->toBeTrue()
+        ->and(Cache::lock(conversationLockName($conversation), 1)->get())->toBeTrue()
         ->and($conversation->messages()->pluck('role')->all())->toBe(['user', 'assistant']);
 });
 
@@ -176,7 +183,7 @@ test('a turn whose stream ended early is sent again, and the stored history foll
 test('a turn waits for another one\'s lock, and one that ran past an expired lock stores nothing', function () {
     config(['anthropic.conversations.wait_seconds' => 1]);
     $conversation = Conversation::start(conversationParameters());
-    $held = Cache::lock('anthropic:conversation:'.$conversation->id, 10);
+    $held = Cache::lock(conversationLockName($conversation), 10);
     $held->get();
 
     expect(fn () => $conversation->send('Hello'))->toThrow(LockTimeoutException::class);
@@ -192,7 +199,7 @@ test('a turn waits for another one\'s lock, and one that ran past an expired loc
     expect(fn () => $conversation->send('Hello'))->toThrow(ConversationChanged::class, "The conversation [{$conversation->id}] took another turn while this one ran")
         ->and(Anthropic::sent(Messages::class))->toHaveCount(1)
         ->and($conversation->messages()->count())->toBe(0)
-        ->and(Cache::lock('anthropic:conversation:'.$conversation->id, 1)->get())->toBeTrue();
+        ->and(Cache::lock(conversationLockName($conversation), 1)->get())->toBeTrue();
 });
 
 test('a fork at a message starts its own conversation with the history up to it', function () {
@@ -293,7 +300,208 @@ test('a stream that ends after another turn stored throws to its reader, and let
 
     expect(fn () => $conversation->stream('Hello')->finalText())->toThrow(ConversationChanged::class)
         ->and($conversation->messages()->count())->toBe(0)
-        ->and(Cache::lock('anthropic:conversation:'.$conversation->id, 1)->get())->toBeTrue();
+        ->and(Cache::lock(conversationLockName($conversation), 1)->get())->toBeTrue();
+});
+
+test('a run Claude refuses is taken back whole, so the next turn doesn\'t send what was refused', function (string $mode, array $replies) {
+    Anthropic::fake([conversationAnswer('msg_01XFDUDYJgAACzvnptvVoYEL'), ...$replies, conversationAnswer()]);
+    $tools = [Anthropic::tool(fn (): string => '12:00', name: 'get_time')];
+    $conversation = Conversation::start([...conversationParameters(), 'tools' => $tools], mode: $mode);
+    $conversation->send('Hello');
+
+    $reply = $conversation->runTools($tools, 'Something Claude refuses');
+    $kept = $conversation->messages()->pluck('role')->all();
+    Conversation::query()->findOrFail($conversation->id)->send('And again');
+    $requests = conversationRequests();
+    $next = end($requests);
+
+    expect($reply->stop_reason)->toBe('refusal')
+        ->and($kept)->toBe(['user', 'assistant'])
+        ->and($next['messages'])->toBe([['role' => 'user', 'content' => 'Hello'], ['role' => 'assistant', 'content' => [['type' => 'text', 'text' => 'Hello!']]], ['role' => 'user', 'content' => 'And again']])
+        ->and($next['thread'] ?? null)->toBe($mode === Conversation::THREAD ? ['type' => 'create'] : null);
+})->with([Conversation::REPLAY, Conversation::THREAD])->with(function (): array {
+    $refusal = CreateResponse::fake(['id' => 'msg_011CgZT9zeQfqX2AGTJXoTEF', 'stop_reason' => 'refusal', 'content' => []]);
+
+    return [
+        'its first reply' => [[$refusal]],
+        'a reply after a tool ran' => [[CreateResponse::fake(['id' => 'msg_011CgZT9wyRuVTS1vFiVBniU', 'stop_reason' => 'tool_use', 'content' => [Blocks::toolUse('get_time')]]), $refusal]],
+    ];
+});
+
+test('a call nothing answered never keeps a conversation from going on', function (Closure $turn, CreateResponse|StreamResponse $reply) {
+    Anthropic::fake([$reply, conversationAnswer()]);
+    $conversation = Conversation::start(conversationParameters());
+    $turn($conversation);
+    $stored = $conversation->messages()->get()[1];
+
+    Conversation::query()->findOrFail($conversation->id)->send('And again');
+
+    expect(conversationRequests()[1]['messages'])->toBe([
+        ['role' => 'user', 'content' => 'Hello'],
+        ['role' => 'assistant', 'content' => [['type' => 'text', 'text' => 'Let me check.']]],
+        ['role' => 'user', 'content' => 'And again'],
+    ])
+        // the row holds what arrived
+        ->and($stored->content)->toHaveCount(2)
+        ->and($stored->partial)->toBeTrue();
+})->with(function (): array {
+    // composed: the streaming page's opening event, the reply dropped while its web search runs
+    $dropped = CreateStreamedResponse::fake([
+        ['type' => 'message_start', 'message' => ['id' => 'msg_011CgZT9wyRuVTS1vFiVBniU', 'type' => 'message', 'role' => 'assistant', 'content' => [], 'model' => 'claude-haiku-4-5', 'stop_reason' => null, 'stop_sequence' => null, 'usage' => ['input_tokens' => 25, 'output_tokens' => 1]]],
+        ['type' => 'content_block_start', 'index' => 0, 'content_block' => Blocks::text('Let me check.')],
+        ['type' => 'content_block_stop', 'index' => 0],
+        ['type' => 'content_block_start', 'index' => 1, 'content_block' => Blocks::serverToolUse()],
+        ['type' => 'content_block_stop', 'index' => 1],
+    ]);
+    $cut = CreateResponse::fake(['id' => 'msg_011CgZT9wyRuVTS1vFiVBniU', 'stop_reason' => 'max_tokens', 'content' => [Blocks::text('Let me check.'), Blocks::toolUse('get_time')]]);
+
+    return [
+        'a stream that ended during a web search' => [fn (Conversation $conversation) => $conversation->stream('Hello')->finalText(), $dropped],
+        'a run out of tokens on a call' => [fn (Conversation $conversation) => $conversation->runTools([], 'Hello'), $cut],
+    ];
+});
+
+test('a run that fails as it tries a cut reply\'s turn again keeps the reply', function () {
+    Anthropic::fake([CreateResponse::fake(['id' => 'msg_011CgZT9wyRuVTS1vFiVBniU', 'stop_reason' => 'max_tokens', 'content' => [Blocks::text('Let me check.'), Blocks::toolUse('get_time')]]), OverloadedException::fake()]);
+    $conversation = Conversation::start(conversationParameters());
+    $conversation->runTools([], 'Hello');
+
+    expect(fn () => $conversation->runTools([]))->toThrow(OverloadedException::class)
+        ->and($conversation->messages()->pluck('role')->all())->toBe(['user', 'assistant'])
+        ->and($conversation->fresh()?->turn)->toBe(1);
+});
+
+test('a run that fails throws its own exception when the database is gone too', function () {
+    $conversation = Conversation::start(conversationParameters());
+    Anthropic::fake()->respondTo([Messages::class, 'create'], function () use ($conversation): CreateResponse {
+        if ($conversation->messages()->count() === 0 && count(Anthropic::sent(Messages::class)) < 2) {
+            return CreateResponse::fake(['stop_reason' => 'tool_use', 'content' => [Blocks::toolUse('get_time')]]);
+        }
+
+        Schema::drop('anthropic_conversation_messages');
+
+        throw OverloadedException::fake();
+    });
+
+    expect(fn () => $conversation->runTools([Anthropic::tool(fn (): string => '12:00', name: 'get_time')], 'What time is it?'))->toThrow(OverloadedException::class);
+});
+
+test('a connection that names no database takes turns too', function () {
+    Anthropic::fake([conversationAnswer()]);
+    $conversation = Conversation::start(conversationParameters());
+    DB::connection()->setDatabaseName(null);
+
+    expect($conversation->send('Hello')->stop_reason)->toBe('end_turn');
+});
+
+test('a message keeps every key it was sent with', function () {
+    Anthropic::fake([conversationAnswer('msg_011CgZT9wyRuVTS1vFiVBniU'), conversationAnswer()]);
+    // the Messages reference's fields of a system message, one of them without content
+    $messages = [
+        ['role' => 'user', 'content' => 'Hello'],
+        ['role' => 'system', 'content' => 'It is noon.', 'clear_at' => 'next_user_message'],
+        ['role' => 'system', 'output_config' => ['effort' => 'low']],
+    ];
+    $conversation = Conversation::start(conversationParameters());
+    $conversation->send($messages);
+
+    Conversation::query()->findOrFail($conversation->id)->send('And again');
+
+    expect(array_slice(conversationRequests()[1]['messages'], 0, 3))->toBe($messages)
+        ->and($conversation->messages()->get()[1]->extra)->toBe(['clear_at' => 'next_user_message'])
+        // the second turn found the first one's rows unchanged
+        ->and($conversation->messages()->pluck('turn')->all())->toBe([1, 1, 1, 1, 2, 2]);
+});
+
+test('a conversation lives on its owner\'s database connection, whatever the default one holds', function () {
+    $migration = fn () => (require __DIR__.'/../database/conversations/2026_10_31_000000_create_anthropic_conversations_tables.php')->up();
+    $database = (string) tempnam(sys_get_temp_dir(), 'anthropic');
+    config(['database.connections.tenant' => ['driver' => 'sqlite', 'database' => $database, 'prefix' => '', 'foreign_key_constraints' => true]]);
+    $default = DB::getDefaultConnection();
+    // the default connection's own conversation 1, which another owner's turn must leave alone
+    Conversation::start([...conversationParameters(), 'system' => 'Another owner\'s prompt.']);
+    DB::setDefaultConnection('tenant');
+    $migration();
+    DB::setDefaultConnection($default);
+    Anthropic::fake([conversationAnswer('msg_011CgZT9wyRuVTS1vFiVBniU'), conversationAnswer()]);
+    $user = conversationUser()->setConnection('tenant');
+
+    $started = $user->startClaudeConversation(conversationParameters());
+    $conversation = $user->claudeConversations()->findOrFail($started->id);
+    // a turn of the default connection's conversation 1 doesn't hold this one up
+    config(['anthropic.conversations.wait_seconds' => 1]);
+    Cache::lock(conversationLockName(Conversation::query()->findOrFail(1)), 10)->get();
+    $conversation->send('Hello');
+    $fork = $conversation->fork();
+    $fork->send('And again');
+
+    expect($started->id)->toBe(1)
+        ->and(array_column(conversationRequests(), 'system'))->toBe(['Answer in one short sentence.', 'Answer in one short sentence.'])
+        ->and(DB::connection($default)->table('anthropic_conversations')->pluck('turn')->all())->toBe([0])
+        ->and(DB::connection($default)->table('anthropic_conversation_messages')->count())->toBe(0)
+        ->and(DB::connection('tenant')->table('anthropic_conversations')->pluck('turn')->all())->toBe([1, 1])
+        ->and(DB::connection('tenant')->table('anthropic_conversation_messages')->count())->toBe(6);
+
+    DB::purge('tenant');
+    @unlink($database);
+});
+
+test('a turn reads the conversation from the write connection, never from a replica behind it', function () {
+    Anthropic::fake([conversationAnswer('msg_011CgZT9wyRuVTS1vFiVBniU')]);
+    $conversation = Conversation::start(conversationParameters());
+    // a replica that has nothing yet
+    DB::connection()->setReadPdo(new PDO('sqlite::memory:'));
+
+    $conversation->send('Hello');
+    DB::connection()->setReadPdo(DB::connection()->getPdo());
+
+    expect($conversation->messages()->count())->toBe(2);
+});
+
+test('a turn leaves what the app set on the conversation to be saved', function () {
+    Anthropic::fake([conversationAnswer()]);
+    $conversation = Conversation::start(conversationParameters());
+
+    $conversation->forked_at = 3;
+    $conversation->send('Hello');
+    $dirty = $conversation->getDirty();
+    $conversation->save();
+
+    expect($dirty)->toBe(['forked_at' => 3])
+        ->and($conversation->fresh()?->forked_at)->toBe(3);
+});
+
+test('a turn deletes no row when it only adds, and one a deadlock stops is stored again', function () {
+    Anthropic::fake([conversationAnswer('msg_011CgZT9wyRuVTS1vFiVBniU'), conversationAnswer()]);
+    $conversation = Conversation::start(conversationParameters());
+    $statements = [];
+    $deadlocks = 0;
+    DB::listen(function ($query) use (&$statements, &$deadlocks): void {
+        $statements[] = strtok($query->sql, ' ');
+
+        if (str_starts_with($query->sql, 'insert into "anthropic_conversation_messages"') && $deadlocks++ === 0) {
+            throw new PDOException('SQLSTATE[40001]: Serialization failure: 1213 Deadlock found when trying to get lock; try restarting transaction');
+        }
+    });
+
+    $conversation->send('Hello');
+    $conversation->send('And again');
+
+    expect($statements)->not->toContain('delete')
+        ->and($deadlocks)->toBe(3)
+        ->and(Anthropic::sent(Messages::class))->toHaveCount(2)
+        ->and($conversation->messages()->pluck('role')->all())->toBe(['user', 'assistant', 'user', 'assistant'])
+        ->and($conversation->fresh()?->turn)->toBe(2);
+});
+
+test('a turn on a conversation deleted meanwhile sends no request, and a conversation\'s JSON leaves its state out', function () {
+    $conversation = Conversation::start(conversationParameters());
+    $json = $conversation->toJson();
+    Conversation::query()->whereKey($conversation->id)->delete();
+
+    expect(fn () => $conversation->send('Hello'))->toThrow(ModelNotFoundException::class)
+        ->and(Anthropic::sent(Messages::class))->toBe([])
+        ->and($json)->toContain('"mode":"replay"')->not->toContain('one short sentence');
 });
 
 test('nothing touches the database until a conversation is used', function () {

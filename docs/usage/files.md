@@ -82,13 +82,13 @@ foreach (Anthropic::files()->iterate(['limit' => 100]) as $file) {
 
 ## Downloading a file
 
-Only files produced by the [code execution tool](https://platform.claude.com/docs/en/agents-and-tools/tool-use/code-execution-tool) or [Skills](https://platform.claude.com/docs/en/build-with-claude/skills-guide) can be downloaded; check `downloadable` first. `downloadToDisk()` writes one onto a disk, through a temporary stream, so S3 gets the size it needs and a download that fails halfway leaves nothing behind:
+Only files produced by the [code execution tool](https://platform.claude.com/docs/en/agents-and-tools/tool-use/code-execution-tool) or [Skills](https://platform.claude.com/docs/en/build-with-claude/skills-guide) can be downloaded; check `downloadable` first. `downloadToDisk()` writes one onto a disk, through a temporary stream, so S3 gets the size it needs, and a download that fails or is cut off halfway throws and leaves nothing behind:
 
 ```php
 Anthropic::files()->downloadToDisk('file_011CPMxVD3fHLUhvTqtsQA5w', 's3', 'outputs/chart.png');
 ```
 
-`download()` returns the bytes as a string, and `downloadStream()` a PSR-7 stream. Under `Anthropic::fake()` both download helpers answer from a queued string and record a `download` call.
+`download()` returns the bytes as a string, and `downloadStream()` a PSR-7 stream. Don't hand that stream to `Storage::put()`, which takes the connection out of it and stores a cut-off file as if it were whole: `downloadToDisk()` checks. Under `Anthropic::fake()` both download helpers answer from a queued string and record a `download` call.
 
 ## Pruning old files
 

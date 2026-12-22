@@ -10,13 +10,15 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 /**
  * One message of a stored conversation (`anthropic_conversation_messages`), at its `position`: its `content` as the
- * exact JSON text the API takes back, and for a reply the rest of the response in `response`, its ID, model and stop
- * reason beside it. `partial` marks a reply whose stream ended early.
+ * exact JSON text the API takes back, its other keys in `extra` (a system message's `clear_at` and `output_config`), and
+ * for a reply the rest of the response in `response`, its ID, model and stop reason beside it. `partial` marks a reply
+ * whose stream ended early, or that ran out of tokens on a tool call.
  *
  * @property int $conversation_id
  * @property int $position
  * @property string $role
  * @property mixed $content
+ * @property mixed $extra
  * @property mixed $response
  * @property bool $partial
  * @property string|null $response_id
@@ -47,6 +49,7 @@ class ConversationMessage extends Model
     {
         return [
             'content' => AsClaudeContent::class,
+            'extra' => AsClaudeContent::class,
             'response' => AsClaudeContent::class,
             'partial' => 'boolean',
             'position' => 'integer',

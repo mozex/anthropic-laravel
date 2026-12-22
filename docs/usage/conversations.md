@@ -45,6 +45,8 @@ $reply = $conversation->send($request->input('message'));
 
 Each turn stores its new messages and the reply in `anthropic_conversation_messages`, with the reply's ID, model and stop reason beside the content. `$conversation->messages` lists them in order, `content` decoded, and the content columns are `longText`, never `json`, since a database that reorders the keys changes the request's bytes and misses the prompt cache. `Conversation::start($parameters, $owner, $mode, $connection)` takes the owner as its second argument (null for none), and `connection:` names the Anthropic connection its turns go through.
 
+A conversation is kept on its owner's database connection, so when the owner model sets a `$connection` of its own, run the migration there. Returned as JSON, a conversation leaves out its `state` column, which holds the system prompt and the tools' definitions.
+
 ## Replay or thread
 
 By default each turn sends the whole history, which works on every platform. Add a top-level `'cache_control' => ['type' => 'ephemeral']` to the fields and each turn caches the history for the next. With `Conversation::THREAD`, the API keeps the history instead (the message threads beta), so each turn sends only its new messages. The history is still stored, and a thread the API has lost is sent again from it; a request the API can't thread goes on with the whole history from then on. A thread keeps the `system` and `tools` it started with, so start a threaded conversation with its tools:
@@ -61,13 +63,13 @@ $conversation = $user->startClaudeConversation($parameters, Conversation::THREAD
 return $conversation->stream($request->input('message'))->toEventStream();
 ```
 
-The turn is stored when the stream ends, with what arrived when it ends early, and the next turn sends that turn again. `runTools()` runs the tool runner over the conversation and stores every turn. The tools' definitions stay with the conversation, since a history with tool calls needs them, but their handlers don't, so pass the tools on every run:
+The turn is stored when the stream ends, with what arrived when it ends early, and the next turn sends that turn again. A tool call or a web search the stream was cut off in stays in its row, but isn't sent again without a result, which the API would refuse. `runTools()` runs the tool runner over the conversation and stores every turn. The tools' definitions stay with the conversation, since a history with tool calls needs them, but their handlers don't, so pass the tools on every run:
 
 ```php
 $reply = $conversation->runTools([LookupOrder::class], 'Where is order 1234?');
 ```
 
-A plain `send()` after that can get a reply that calls a tool. Nothing answers it for you, not even a later `runTools()`, so send the result back yourself, a user message holding its `tool_result` blocks, or keep tool conversations on `runTools()`. A run that fails partway, an overloaded API say, keeps the turns it finished: their tools have run and their replies were billed. Call `runTools()` again without a message to go on. A run that fails before its first reply stores nothing, so send its message again. The third argument holds fields for that run only, such as `['tool_choice' => ['type' => 'any']]`; a threaded conversation can't take a `system` there, since a thread keeps the one it started with.
+A plain `send()` after that can get a reply that calls a tool. Nothing answers it for you, not even a later `runTools()`, so send the result back yourself, a user message holding its `tool_result` blocks, or keep tool conversations on `runTools()`. A run that fails partway, an overloaded API say, keeps the turns it finished: their tools have run and their replies were billed. Call `runTools()` again without a message to go on. A run that fails before its first reply stores nothing, so send its message again. Neither does a run Claude refuses, at its first reply or after a few tools have run: a refused message left in the history gets every later turn refused too. Check the reply's `stop_reason` for `refusal` and have the user rephrase, but note that Claude no longer knows of the tools that had already run, and may run them again. The third argument holds fields for that run only, such as `['tool_choice' => ['type' => 'any']]`; a threaded conversation can't take a `system` there, since a thread keeps the one it started with.
 
 An MCP server's `authorization_token` is never stored with the conversation. Give `mcp_servers` with each turn instead: `$conversation->send($message, ['mcp_servers' => [$server->toArray()]])`.
 
