@@ -57,7 +57,7 @@ To keep a conversation in your database instead, every turn locked and stored, s
 
 When the API has lost the thread or it was continued elsewhere, the turn goes again as a new thread with the whole history. The API keeps the `system` prompt and `tools` a thread was created with, so a turn that would continue the thread with different ones throws a `LogicException` before anything is sent.
 
-A refusal isn't recorded, its message is taken back, and the next turn starts a new thread, as does a reply from one of your `ANTHROPIC_FALLBACK_MODELS`. Those fallback models only step in on a turn that sends the whole history: a turn continuing a thread carries just its new messages, which another model can't answer. So when a continuing turn is refused and you have fallback models, send the same message again, and it goes as a new thread the fallbacks can take:
+A refusal isn't recorded, its message is taken back, and the next turn starts a new thread, as does a reply from one of your `ANTHROPIC_FALLBACK_MODELS`. A reply that ran out of tokens on a tool call starts one too, without that call unless your message holds its result. The fallback models only step in on a turn that sends the whole history: a turn continuing a thread carries just its new messages, which another model can't answer. So when a continuing turn is refused and you have fallback models, send the same message again, and it goes as a new thread the fallbacks can take:
 
 ```php
 $continuing = $thread->previousMessageId() !== null;
