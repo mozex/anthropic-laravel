@@ -80,15 +80,8 @@ class CachedTokens extends TokenCache
         // the store would keep it past its life
         $seconds = $token->expiresAt === null ? 0 : $token->expiresAt - self::MANDATORY_SECONDS - $this->now();
 
-        if ($encrypter === null) {
-            return;
-        }
-
-        $stored = $seconds > 0 && $this->quietly(fn (): bool => $this->cache->put($this->key, $encrypter->encrypt(['token' => $token->token(), 'expires_at' => $token->expiresAt, 'fetched_at' => $fetchedAt]), $seconds)) === true;
-
-        // the token this one replaces would be read back in its place
-        if (! $stored) {
-            $this->quietly(fn (): bool => $this->cache->forget($this->key));
+        if ($encrypter !== null && $seconds > 0) {
+            $this->quietly(fn (): bool => $this->cache->put($this->key, $encrypter->encrypt(['token' => $token->token(), 'expires_at' => $token->expiresAt, 'fetched_at' => $fetchedAt]), $seconds));
         }
     }
 
@@ -114,7 +107,22 @@ class CachedTokens extends TokenCache
             // a token another process stored while this one waited
             $kept = $this->kept();
 
-            return $kept !== null && ! $this->due($kept[0], $kept[1]) && $kept[0]->token() !== $refused?->token() ? $kept[0] : parent::refresh($refused);
+            if ($kept !== null && ! $this->due($kept[0], $kept[1]) && $kept[0]->token() !== $refused?->token()) {
+                return $kept[0];
+            }
+
+            $token = parent::refresh($refused);
+
+            // a store that took no new token would give the refused one back; one that still works stays for the others
+            if ($refused !== null) {
+                $stored = $this->kept();
+
+                if ($stored !== null && $stored[0]->token() === $refused->token()) {
+                    $this->quietly(fn (): bool => $this->cache->forget($this->key));
+                }
+            }
+
+            return $token;
         } catch (Throwable $exception) {
             if ($usable !== null) {
                 $this->quietly(fn (): bool => $this->cache->put($this->key.':retry', true, self::RETRY_SECONDS));

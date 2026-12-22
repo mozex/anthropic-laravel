@@ -289,6 +289,29 @@ test('connections with one federation profile share its token, each directory an
         ->and($exchanges)->toHaveCount(3);
 });
 
+test('a store that can\'t write leaves other processes a token that works', function () {
+    $store = new class extends ArrayStore
+    {
+        public bool $full = false;
+
+        public function put($key, $value, $seconds): bool
+        {
+            return $this->full ? throw new RuntimeException('OOM command not allowed') : parent::put($key, $value, $seconds);
+        }
+    };
+    $provider = countingTokens();
+    $process = fn (): CachedTokens => new CachedTokens($provider, Cache::repository($store), fn () => app('encrypter'), 'anthropic:token:test');
+    $process()->fetchToken();
+    // past the advisory point, one process's new token isn't stored
+    $this->travel(500)->seconds();
+    $store->full = true;
+    $refreshed = $process()->fetchToken()->token();
+    $stored = $store->get('anthropic:token:test');
+
+    expect($refreshed)->toBe('sk-ant-oat01-2')
+        ->and(app('encrypter')->decrypt($stored)['token'])->toBe('sk-ant-oat01-1');
+});
+
 test('a store that can\'t write doesn\'t give a replaced token back', function () {
     // Redis over its memory limit: it reads and deletes, and refuses a write
     $store = new class extends ArrayStore
