@@ -80,8 +80,15 @@ class CachedTokens extends TokenCache
         // the store would keep it past its life
         $seconds = $token->expiresAt === null ? 0 : $token->expiresAt - self::MANDATORY_SECONDS - $this->now();
 
-        if ($encrypter !== null && $seconds > 0) {
-            $this->quietly(fn (): bool => $this->cache->put($this->key, $encrypter->encrypt(['token' => $token->token(), 'expires_at' => $token->expiresAt, 'fetched_at' => $fetchedAt]), $seconds));
+        if ($encrypter === null) {
+            return;
+        }
+
+        $stored = $seconds > 0 && $this->quietly(fn (): bool => $this->cache->put($this->key, $encrypter->encrypt(['token' => $token->token(), 'expires_at' => $token->expiresAt, 'fetched_at' => $fetchedAt]), $seconds)) === true;
+
+        // the token this one replaces would be read back in its place
+        if (! $stored) {
+            $this->quietly(fn (): bool => $this->cache->forget($this->key));
         }
     }
 

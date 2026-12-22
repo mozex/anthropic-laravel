@@ -112,7 +112,7 @@ You'll want a longer timeout when:
 - Sending large context windows (200k+ tokens)
 - Getting non-streamed responses where you want the full message back
 
-For streamed requests, the timeout applies to the initial connection. After that, data flows chunk-by-chunk.
+On a streamed request, the timeout applies to each read: a stream that stays silent for twice as long fails. A model that thinks without showing its thinking sends nothing meanwhile, so keep the timeout above the pauses you expect.
 
 ## Retries
 

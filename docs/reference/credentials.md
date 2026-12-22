@@ -20,7 +20,7 @@ They fill the `federation` block in `config/anthropic.php`. Your identity provid
 
 `ANTHROPIC_IDENTITY_TOKEN` takes the token itself, for a platform that injects it as a variable. Its value is fixed when the config is cached or a worker boots, though, so once that token expires every exchange fails until you cache the config again or restart. For anything long-running, use the file.
 
-The minted token is scoped to `workspace_id`, so it isn't sent as a header, and `withOptions(['workspace_id' => ...])` can't switch it. Connections with the same settings share one token. A connection for another workspace has a token of its own, so it exchanges on its own too: give it an identity token of its own, since one with a `jti` claim is refused the second time (or turn off `check_jti` on the issuer):
+The minted token is scoped to `workspace_id`, so it isn't sent as a header, and `withOptions(['workspace_id' => ...])` can't switch it. Connections with the same settings share one token through the cache. A connection for another workspace has a token of its own, so it exchanges on its own too: give it an identity token of its own, since one with a `jti` claim is refused the second time (or turn off `check_jti` on the issuer):
 
 ```php
 'connections' => [

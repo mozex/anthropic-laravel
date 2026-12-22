@@ -210,8 +210,9 @@ class ClientBuilder
         }
 
         // the key names what the token is for, never the identity token itself: not the connection either, since those with
-        // the same block share the token, and an identity token can be good for one exchange
-        $key = 'anthropic:token:'.hash('sha256', (string) json_encode([$profile, self::nonBlankString($config['profile_directory'] ?? null), $federation === null ? null : [...$federation, 'identity_token' => hash('sha256', (string) $federation['identity_token'])], $workspace]));
+        // the same block share the token, and an identity token can be good for one exchange; nor the connection's workspace
+        // beside a profile, whose token never takes it
+        $key = 'anthropic:token:'.hash('sha256', (string) json_encode([$profile, self::nonBlankString($config['profile_directory'] ?? null), $federation === null ? null : [...$federation, 'identity_token' => hash('sha256', (string) $federation['identity_token'])], $profile === null ? $workspace : null]));
 
         return Credentials::token(new CachedTokens($provider, $app->make(CacheFactory::class)->store(), fn (): Encrypter => $app->make(Encrypter::class), $key), $credentials->headers(), $credentials->baseUrl());
     }

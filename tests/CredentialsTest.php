@@ -266,6 +266,56 @@ test('connections with one federation block share one token, and another workspa
         ->and(json_decode((string) $exchanges[1]['request']->getBody(), true)['workspace_id'])->toBe('wrkspc_other');
 });
 
+test('connections with one federation profile share its token, each directory and profile with its own', function () {
+    $exchanges = [];
+    $profile = fn (string $workspace): string => json_encode(['authentication' => ['type' => 'oidc_federation', 'federation_rule_id' => 'fdrl_', 'identity_token' => ['source' => 'literal', 'token' => 'eyJhbGciOiJSUzI1NiIs']], 'organization_id' => '00000000-0000-0000-0000-000000000000', 'workspace_id' => $workspace]);
+    $directory = profileDirectory(['configs/ci.json' => $profile('wrkspc_ci'), 'configs/deploy.json' => $profile('wrkspc_deploy')]);
+    $other = profileDirectory(['configs/ci.json' => $profile('wrkspc_elsewhere')]);
+    bindExchanges($exchanges, exchangeAnswer('sk-ant-oat01-ci'), exchangeAnswer('sk-ant-oat01-deploy'), exchangeAnswer('sk-ant-oat01-elsewhere'));
+    config(['anthropic.connections' => [
+        'ci' => ['profile' => 'ci', 'profile_directory' => $directory],
+        // the connection's workspace, which a federation profile's token never takes
+        'same' => ['profile' => 'ci', 'profile_directory' => $directory, 'workspace_id' => 'wrkspc_connection'],
+        'deploy' => ['profile' => 'deploy', 'profile_directory' => $directory],
+        'elsewhere' => ['profile' => 'ci', 'profile_directory' => $other],
+    ]]);
+    Http::fake(['*' => Http::response(CreateResponse::fake()->toArray())]);
+
+    foreach (['ci', 'same', 'deploy', 'elsewhere'] as $connection) {
+        Anthropic::connection($connection)->messages()->create(credentialsCall());
+    }
+
+    expect(sentTokens())->toBe(['Bearer sk-ant-oat01-ci', 'Bearer sk-ant-oat01-ci', 'Bearer sk-ant-oat01-deploy', 'Bearer sk-ant-oat01-elsewhere'])
+        ->and($exchanges)->toHaveCount(3);
+});
+
+test('a store that can\'t write doesn\'t give a replaced token back', function () {
+    // Redis over its memory limit: it reads and deletes, and refuses a write
+    $store = new class extends ArrayStore
+    {
+        public bool $full = false;
+
+        public function put($key, $value, $seconds): bool
+        {
+            return $this->full ? throw new RuntimeException('OOM command not allowed') : parent::put($key, $value, $seconds);
+        }
+    };
+    $tokens = new CachedTokens(countingTokens(), Cache::repository($store), fn () => app('encrypter'), 'anthropic:token:test');
+    $refused = $tokens->fetchToken();
+    $store->full = true;
+
+    expect($tokens->renew($refused))->toBeTrue()
+        ->and($tokens->fetchToken()->token())->toBe('sk-ant-oat01-2');
+});
+
+test('a dropped token is dropped for every process', function () {
+    $provider = countingTokens();
+    storedTokens($provider)->fetchToken();
+    storedTokens($provider)->invalidate();
+
+    expect(storedTokens($provider)->fetchToken()->token())->toBe('sk-ant-oat01-2');
+});
+
 test('a 401 whose exchange is refused leaves the token for every process, and throws the API\'s own error', function () {
     $exchanges = [];
     // the identity token was good for one exchange
