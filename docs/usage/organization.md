@@ -28,7 +28,9 @@ A queued listener on an event of your own removes someone from the organization 
 
 ```php
 use Anthropic\Laravel\Facades\Anthropic;
+use Anthropic\Responses\Organization\UserResponse;
 use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Support\Facades\Log;
 use RuntimeException;
 
 class RemoveFromClaudeOrganization implements ShouldQueue
@@ -44,11 +46,16 @@ class RemoveFromClaudeOrganization implements ShouldQueue
 
         $members = Anthropic::organization()->users()->list(['email' => $email]);
 
-        foreach ($members->data as $member) {
-            // jane@ finds jane+ops@ too: remove the exact address only
-            if (strcasecmp($member->email, $email) === 0) {
-                Anthropic::organization()->users()->remove($member->id);
-            }
+        // jane@ finds jane+ops@ too: remove the exact address only
+        $member = collect($members->data)
+            ->first(fn (UserResponse $member): bool => strcasecmp($member->email, $email) === 0);
+
+        if ($member !== null) {
+            Anthropic::organization()->users()->remove($member->id);
+        } elseif ($members->data !== []) {
+            Log::warning('Only a variant of their email is in the Claude organization', [
+                'employee' => $event->employee->id,
+            ]);
         }
     }
 }
@@ -300,6 +307,8 @@ $fake = Anthropic::fake([
     UserListResponse::fake(['data' => [['email' => 'jane@example.com']]]),
     DeletedUserResponse::fake(),
 ]);
+
+$employee = Employee::factory()->create(['email' => 'jane@example.com']);
 
 (new RemoveFromClaudeOrganization)->handle(new EmployeeLeft($employee));
 

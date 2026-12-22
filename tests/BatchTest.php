@@ -407,6 +407,14 @@ test('anthropic:batches fails with the API\'s message', function () {
         ->assertFailed();
 });
 
+test('anthropic:batches refuses a blank ID before anything is sent', function () {
+    config(['anthropic.api_key' => 'sk-ant-test']);
+
+    $this->artisan('anthropic:batches', ['id' => ''])
+        ->expectsOutputToContain("An ID can't be []")
+        ->assertFailed();
+});
+
 test('a poll job that can\'t be queued names the batch that was created', function () {
     config(['queue.connections.broken' => ['driver' => 'database', 'table' => 'no_such_table', 'queue' => 'default', 'retry_after' => 90]]);
     Anthropic::fake([submittedBatch()]);

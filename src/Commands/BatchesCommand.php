@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Anthropic\Laravel\Commands;
 
 use Anthropic\Exceptions\ErrorException;
+use Anthropic\Exceptions\InvalidArgumentException as ClientInvalidArgumentException;
 use Anthropic\Exceptions\OAuthException;
 use Anthropic\Exceptions\TransporterException;
 use Anthropic\Laravel\AnthropicManager;
@@ -44,7 +45,7 @@ class BatchesCommand extends Command
             }
 
             $list = $batches->list(['limit' => $limit]);
-        } catch (ErrorException|TransporterException|OAuthException|InvalidArgumentException $e) {
+        } catch (ErrorException|TransporterException|OAuthException|ClientInvalidArgumentException|InvalidArgumentException $e) {
             $this->components->error($e->getMessage());
 
             return self::FAILURE;
