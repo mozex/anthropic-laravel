@@ -16,32 +16,46 @@ use Symfony\Component\HttpFoundation\Response;
  * Lets a webhook delivery through only when its signature matches one of the `anthropic.webhooks.signing_key` secrets
  * (several, comma-separated or a list: each endpoint has its own, and a replaced secret stops working at once),
  * answering 400 otherwise, and puts its `WebhookEvent` on the request (`$request->attributes->get(WebhookEvent::class)`).
+ * A signed body that isn't an event is reported and acknowledged: a retry would read no better, and an endpoint that
+ * keeps failing is disabled, with every other event it takes.
  * It reads the raw body, since the signature covers its exact bytes.
  */
 class VerifyWebhookSignature
 {
     public function handle(Request $request, Closure $next): Response
     {
-        $event = null;
+        if (! self::verified($request)) {
+            return new Response('Invalid webhook delivery.', 400);
+        }
 
+        try {
+            $request->attributes->set(WebhookEvent::class, Webhook::parseUnverified($request->getContent()));
+        } catch (WebhookException $exception) {
+            report($exception);
+
+            return new Response('', 204);
+        }
+
+        /** @var Response */
+        return $next($request);
+    }
+
+    /**
+     * Whether one of the configured secrets signed the delivery.
+     */
+    private static function verified(Request $request): bool
+    {
         foreach (self::webhooks() as $webhook) {
             try {
-                $event = $webhook->unwrap($request->getContent(), $request->headers->all());
+                $webhook->verify($request->getContent(), $request->headers->all());
 
-                break;
+                return true;
             } catch (WebhookException) {
                 // another endpoint's secret, or no endpoint's
             }
         }
 
-        if ($event === null) {
-            return new Response('Invalid webhook delivery.', 400);
-        }
-
-        $request->attributes->set(WebhookEvent::class, $event);
-
-        /** @var Response */
-        return $next($request);
+        return false;
     }
 
     /**

@@ -26,7 +26,7 @@ use Illuminate\Support\Facades\Route;
 Route::anthropicWebhooks(); // POST /anthropic/webhooks, named anthropic.webhooks
 ```
 
-The endpoint's URL is then `https://your-app.com/anthropic/webhooks` (in `routes/api.php` it gets the `/api` prefix). The route skips the CSRF check, since Anthropic sends no token, and answers a delivery whose signature doesn't verify, or that was signed more than five minutes ago, with a `400`. A missing or malformed signing key throws, so it shows up in your error tracking instead of as a stream of rejected deliveries. A `config/anthropic.php` published by an earlier release needs the `webhooks` array; `php artisan anthropic:install` names the keys yours lacks.
+The endpoint's URL is then `https://your-app.com/anthropic/webhooks` (in `routes/api.php` it gets the `/api` prefix). The route skips the CSRF check, since Anthropic sends no token, and answers a delivery whose signature doesn't verify, or that was signed more than five minutes ago, with a `400`. A missing or malformed signing key throws, so it shows up in your error tracking instead of as a stream of rejected deliveries. A signed delivery the package can't read as an event is reported there too and answered with a `204`, because a retry would read no better and Anthropic disables an endpoint that keeps failing. A `config/anthropic.php` published by an earlier release needs the `webhooks` array; `php artisan anthropic:install` names the keys yours lacks.
 
 ## Handling events
 
@@ -55,7 +55,24 @@ class SyncClaudeRestrictions implements ShouldQueue
 }
 ```
 
-A retry sends the same `$event->id`, and events can arrive out of order. Reading the resource's current state, as above, handles both. A listener that does something once, such as sending an email, should deduplicate on the ID first, for example with `Cache::add('anthropic-webhook:'.$event->id, true, now()->addDay())`.
+A retry sends the same `$event->id`, and events can arrive out of order. Reading the resource's current state, as above, handles both. A listener that does something once, such as sending an email, should remember the events it has finished:
+
+```php
+public function handle(WebhookReceived $received): void
+{
+    $done = 'anthropic-webhook:'.self::class.':'.$received->event->id;
+
+    if (Cache::has($done)) {
+        return;
+    }
+
+    Mail::to('trust@example.com')->send(new RestrictionOpened($received->event->data->id));
+
+    Cache::put($done, true, now()->addDay());
+}
+```
+
+Store the key after the work, under the listener's own name. Stored first, a job that fails once would skip its own retry and the event would be lost.
 
 To verify deliveries on a route of your own, in `routes/api.php` (where there's no CSRF check), use the `anthropic.webhook` middleware and read the event from the request:
 

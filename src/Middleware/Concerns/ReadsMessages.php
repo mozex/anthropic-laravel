@@ -23,14 +23,19 @@ trait ReadsMessages
     private const SECRET_HEADER = '/(key|token|secret|auth|cookie|password)/i';
 
     /**
-     * The body field that holds a credential, wherever it sits: the MCP connector's `mcp_servers[].authorization_token`,
-     * a batch's requests included.
+     * The body fields that hold a credential, wherever they sit: the MCP connector's `mcp_servers[].authorization_token`,
+     * a batch's requests included, and the `signing_secret` a webhook endpoint is created with.
      */
-    private const SECRET_FIELD = 'authorization_token';
+    private const SECRET_FIELDS = ['authorization_token', 'signing_secret'];
+
+    /**
+     * The answers, by `type`, whose `url` is itself the credential: anyone holding it can act for the user profile.
+     */
+    private const SECRET_URLS = ['user_profile_action_url', 'enrollment_url'];
 
     /**
      * The request without its credential headers, its URL without user info or a query string, where a gateway key may
-     * ride, and a JSON body without its credential fields.
+     * ride, and a JSON body without its credentials.
      */
     private static function withoutSecrets(RequestInterface $request): RequestInterface
     {
@@ -42,41 +47,62 @@ trait ReadsMessages
             }
         }
 
-        $stream = $request->getBody();
+        return self::withoutBodySecrets($request);
+    }
 
-        // Only a JSON body is read, so an upload never is.
-        if (! self::isJson($request) || ! $stream->isSeekable()) {
-            return $request;
+    /**
+     * The request or the answer with the credentials in its JSON body masked, as a copy when it had one; the message
+     * itself otherwise.
+     *
+     * @template TMessage of MessageInterface
+     *
+     * @param  TMessage  $message
+     * @return TMessage
+     */
+    private static function withoutBodySecrets(MessageInterface $message): MessageInterface
+    {
+        $stream = $message->getBody();
+
+        // Only a JSON body is read, so an upload or a stream never is.
+        if (! self::isJson($message) || ! $stream->isSeekable()) {
+            return $message;
         }
 
         $raw = (string) $stream;
         $stream->rewind();
 
-        // Decoded only when the field is there, so a large body isn't decoded twice on every attempt.
-        if (! str_contains($raw, '"'.self::SECRET_FIELD.'"')) {
-            return $request;
-        }
+        // Decoded only when a credential's mark is there, so a large body isn't decoded twice on every attempt.
+        foreach ([...self::SECRET_FIELDS, ...self::SECRET_URLS] as $mark) {
+            if (! str_contains($raw, '"'.$mark.'"')) {
+                continue;
+            }
 
-        $body = self::json($request);
+            $body = self::json($message);
 
-        if ($body !== null && ($redacted = self::redacted($body)) !== $body) {
+            if ($body === null || ($redacted = self::redacted($body)) === $body) {
+                return $message;
+            }
+
             $json = (string) json_encode($redacted, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION);
-            $request = $request->withBody((new Psr17Factory)->createStream($json));
+
+            return $message->withBody((new Psr17Factory)->createStream($json));
         }
 
-        return $request;
+        return $message;
     }
 
     /**
-     * The body with every credential field masked, at any depth.
+     * The body with every credential masked, at any depth.
      *
      * @param  array<array-key, mixed>  $body
      * @return array<array-key, mixed>
      */
     private static function redacted(array $body): array
     {
+        $secrets = in_array($body['type'] ?? null, self::SECRET_URLS, true) ? [...self::SECRET_FIELDS, 'url'] : self::SECRET_FIELDS;
+
         foreach ($body as $key => $value) {
-            if ($key === self::SECRET_FIELD && $value !== null) {
+            if ($value !== null && in_array($key, $secrets, true)) {
                 $body[$key] = '********';
             } elseif (is_array($value)) {
                 $body[$key] = self::redacted($value);

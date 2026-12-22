@@ -85,7 +85,7 @@ class RecordsInTelescope
 
         if ($json !== null) {
             return ($response->getBody()->getSize() ?? 0) / 1000 <= self::SIZE_LIMIT
-                ? self::masked($json, Telescope::$hiddenResponseParameters)
+                ? self::masked(self::redacted($json), Telescope::$hiddenResponseParameters)
                 : 'Purged By Telescope';
         }
 

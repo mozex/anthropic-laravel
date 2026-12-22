@@ -29,19 +29,35 @@ class SkillsPushCommand extends Command
 
     protected $description = 'Uploads a skill\'s directory to the Skills API, as a new skill or a new version of one.';
 
+    /**
+     * What the options that can't be blank take. An unset variable in a deploy script leaves one blank, which read as
+     * not given would create a new skill on every run, read the app's own directory or push to the default connection.
+     */
+    private const FILLED = [
+        'skill' => 'the ID of the skill to push a new version of',
+        'disk' => 'the name of a Storage disk',
+        'connection' => 'the name of an Anthropic connection',
+    ];
+
     public function handle(AnthropicManager $manager): int
     {
-        $connection = $this->option('connection');
-        $skills = $manager->connection(is_string($connection) ? $connection : null)->skills();
-        $path = (string) $this->argument('path');
+        foreach (self::FILLED as $option => $takes) {
+            if ($this->option($option) !== null && self::filled($this->option($option)) === null) {
+                $this->components->error("--{$option} takes {$takes}.");
+
+                return self::FAILURE;
+            }
+        }
+
+        $path = self::filled($this->argument('path'));
         $disk = self::filled($this->option('disk'));
         $skillId = self::filled($this->option('skill'));
         $displayName = self::filled($this->option('display-name'));
         $parameters = $displayName === null ? [] : ['display_name' => $displayName];
 
-        // a blank --skill (an unset variable in a deploy script) would create a new skill on every run
-        if ($this->option('skill') !== null && $skillId === null) {
-            $this->components->error('--skill takes the ID of the skill to push a new version of.');
+        // a blank path is the app's base path, which would go whole, its .env included
+        if ($path === null) {
+            $this->components->error('The path is the skill\'s directory, with its SKILL.md at the top.');
 
             return self::FAILURE;
         }
@@ -51,6 +67,8 @@ class SkillsPushCommand extends Command
 
             return self::FAILURE;
         }
+
+        $skills = $manager->connection(self::filled($this->option('connection')))->skills();
 
         try {
             $pushed = match (true) {
@@ -77,13 +95,20 @@ class SkillsPushCommand extends Command
 
     /**
      * The files below a local directory: an absolute path (`/srv/skill`, `C:\skill`) as it is, any other from the
-     * app's base path.
+     * app's base path. A directory without a `SKILL.md` at its top is another one (`.`, the app itself), so none of its
+     * files is opened.
      *
      * @return list<Upload>
      */
     private function localFiles(string $path): array
     {
-        return Upload::fromDirectory(preg_match('#^([A-Za-z]:)?[\\\\/]#', $path) === 1 ? $path : $this->laravel->basePath($path));
+        $directory = preg_match('#^([A-Za-z]:)?[\\\\/]#', $path) === 1 ? $path : $this->laravel->basePath($path);
+
+        if (is_dir($directory) && ! is_file($directory.DIRECTORY_SEPARATOR.'SKILL.md')) {
+            throw new InvalidArgumentException("[{$path}] has no SKILL.md at its top, so it isn't a skill's directory.");
+        }
+
+        return Upload::fromDirectory($directory);
     }
 
     private static function filled(mixed $value): ?string

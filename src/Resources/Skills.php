@@ -40,7 +40,8 @@ class Skills implements SkillsContract
 
     /**
      * Creates a skill from the files below a directory on a disk, each named with the directory's last part and its
-     * path inside it (`skills/refunds` sends `refunds/SKILL.md`, `refunds/scripts/check.py`).
+     * path inside it (`skills/refunds` sends `refunds/SKILL.md`, `refunds/scripts/check.py`). A directory without a
+     * `SKILL.md` at its top is refused before any file is read.
      *
      * @param  array<string, mixed>  $parameters  the skill's other fields, such as `display_name`
      */
@@ -113,6 +114,10 @@ class Skills implements SkillsContract
 
         if ($files === []) {
             throw new InvalidArgumentException("The [{$disk}] disk has no file under [{$directory}] to upload as a skill.");
+        }
+
+        if (! in_array($directory.'/SKILL.md', $files, true)) {
+            throw new InvalidArgumentException("The [{$disk}] disk has no SKILL.md at the top of [{$directory}], so it isn't a skill's directory.");
         }
 
         sort($files);

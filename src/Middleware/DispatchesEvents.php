@@ -36,9 +36,9 @@ use Throwable;
  * each as it's billed), and dispatches the package's events around every HTTP attempt, a retry included:
  * `RequestSending`, then `ResponseReceived`, or `RequestFailed` (and `RateLimited` on a 429). With `$laravelEvents`,
  * it also dispatches Laravel's own `RequestSending`, then `ResponseReceived` or `ConnectionFailed`, always as a pair,
- * which Telescope records. No event carries the API key, a token or another credential, in a header or the body (an
- * MCP server's `authorization_token`), and only JSON bodies are read. An event nobody listens to isn't built, except
- * the `UsageRecorded` an enforced budget is charged from.
+ * which Telescope records. No event carries the API key, a token or another credential, in a header or a body (an MCP
+ * server's `authorization_token`, the signing secret or the enrollment URL an answer gives), and only JSON bodies are
+ * read. An event nobody listens to isn't built, except the `UsageRecorded` an enforced budget is charged from.
  */
 class DispatchesEvents
 {
@@ -153,7 +153,7 @@ class DispatchesEvents
                 $uri,
                 $status,
                 self::headers($response->withoutHeader('Set-Cookie')),
-                $body,
+                $body === null ? null : self::redacted($body),
                 is_array($body['usage'] ?? null) ? $body['usage'] : null,
                 $meta->toArray(),
                 $duration,
@@ -186,7 +186,7 @@ class DispatchesEvents
 
         if ($this->laravelEvents) {
             // A stream's too, as Laravel's own client sends it: a listener that reads the body drains the stream.
-            $events->dispatch(new LaravelResponseReceived(new LaravelRequest($public), new LaravelResponse($response)));
+            $events->dispatch(new LaravelResponseReceived(new LaravelRequest($public), new LaravelResponse(self::withoutBodySecrets($response))));
         }
 
         return $response;

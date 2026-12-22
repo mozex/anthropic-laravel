@@ -158,6 +158,30 @@ test('anthropic:skills:push reads a disk\'s directory with --disk', function () 
         ->and((string) sentSkillFiles(Skills::class)[0]->stream)->toContain('name: financial-skill');
 });
 
+test('anthropic:skills:push sends nothing for a blank argument or a directory without a SKILL.md at its top', function (array $arguments, string $message) {
+    Anthropic::fake();
+    Storage::fake('skills');
+    // composed: an app's own files, which a path left blank by an unset variable would send
+    Storage::disk('skills')->put('app/.env', 'DB_PASSWORD=secret');
+    Storage::disk('skills')->put('app/financial_skill/SKILL.md', "---\nname: financial-skill\ndescription: Docs example skill.\n---\n");
+    $this->app->setBasePath(Storage::disk('skills')->path('app'));
+
+    $this->artisan('anthropic:skills:push', $arguments)->expectsOutputToContain($message)->assertFailed();
+
+    Anthropic::assertNothingSent();
+})->with([
+    'no path' => [['path' => ''], 'The path is the skill\'s directory, with its SKILL.md at the top.'],
+    'a blank path' => [['path' => ' '], 'The path is the skill\'s directory, with its SKILL.md at the top.'],
+    'no path, a new version' => [['path' => '', '--skill' => 'skill_01JAbcdefghijklmnopqrstuvw'], 'The path is the skill\'s directory, with its SKILL.md at the top.'],
+    'the app itself' => [['path' => '.'], 'no SKILL.md at its top'],
+    'the app itself, a new version' => [['path' => './', '--skill' => 'skill_01JAbcdefghijklmnopqrstuvw'], 'no SKILL.md at its top'],
+    'a disk directory' => [['path' => 'app', '--disk' => 'skills'], 'no SKILL.md at the top of [app]'],
+    'a disk directory, a new version' => [['path' => 'app', '--disk' => 'skills', '--skill' => 'skill_01JAbcdefghijklmnopqrstuvw'], 'no SKILL.md at the top of [app]'],
+    // each would push the app's own directory, or to the default connection
+    'a blank disk' => [['path' => 'financial_skill', '--disk' => ''], '--disk takes the name of a Storage disk.'],
+    'a blank connection' => [['path' => 'financial_skill', '--connection' => ' '], '--connection takes the name of an Anthropic connection.'],
+]);
+
 test('user profiles go through the facade', function () {
     Anthropic::fake([UserProfileResponse::fake()]);
 

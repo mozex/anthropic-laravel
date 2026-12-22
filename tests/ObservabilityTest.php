@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Anthropic\Contracts\ClientContract;
 use Anthropic\Exceptions\RateLimitException;
 use Anthropic\Laravel\Events\RequestSending;
+use Anthropic\Laravel\Events\ResponseReceived;
 use Anthropic\Laravel\Facades\Anthropic;
 use Anthropic\Laravel\Middleware\Concerns\ReadsMessages;
 use Anthropic\Responses\Messages\CreateResponse;
@@ -15,6 +16,7 @@ use GuzzleHttp\Psr7\StreamDecoratorTrait;
 use GuzzleHttp\Psr7\Utils;
 use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Http\Client\Events\RequestSending as LaravelRequestSending;
+use Illuminate\Http\Client\Events\ResponseReceived as LaravelResponseReceived;
 use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Facades\Event;
@@ -334,4 +336,40 @@ test('no event carries an MCP server\'s authorization token', function () {
 
     // the request that went out still carried it
     Http::assertSent(fn ($request): bool => $request['mcp_servers'][0]['authorization_token'] === 'YOUR_TOKEN');
+});
+
+test('no recorder keeps the credential an answer carries, and the caller still gets it', function (string $path, array $answer, string $field, string $secret) {
+    config(['anthropic.http.telescope' => true, 'anthropic.http.laravel_events' => true]);
+    Telescope::startRecording(false);
+    Http::fake(['api.anthropic.com/*' => Http::response($answer, 200, ['request-id' => 'req_011CSHoEeqs5C35K2UUqR7Fy'])]);
+    $received = new ArrayObject;
+    Event::listen(fn (ResponseReceived $event) => $received->append($event->body));
+    Event::listen(fn (LaravelResponseReceived $event) => $received->append($event->response->json()));
+
+    $response = Anthropic::request('POST', $path, ['name' => 'Enforcement actions']);
+    $masked = [...$answer, $field => '********'];
+
+    expect($received->getArrayCopy())->toBe([$masked, $masked])
+        ->and(Telescope::$entriesQueue[0]->content['response'])->toBe($masked)
+        ->and(json_encode(Telescope::$entriesQueue[0]->content))->not->toContain($secret)
+        ->and($response->data)->toBe($answer);
+})->with([
+    // the user profiles reference's action URL, and the beta's enrollment URL
+    'an action URL' => ['user_profiles/uprof_011CZkZCu8hGbp5mYRQgUmz9/action_urls', ['type' => 'user_profile_action_url', 'url' => 'https://platform.claude.com/user-profiles/enrollment/M3J0bGJxZ2ppMnptbnB1', 'expires_at' => '2026-03-15T11:00:00Z'], 'url', 'M3J0bGJxZ2ppMnptbnB1'],
+    'an enrollment URL' => ['user_profiles/uprof_011CZkZCu8hGbp5mYRQgUmz9/enrollment_url', ['type' => 'enrollment_url', 'url' => 'https://platform.claude.com/user-profiles/enrollment/M3J0bGJxZ2ppMnptbnB1', 'expires_at' => '2026-03-15T11:00:00Z'], 'url', 'M3J0bGJxZ2ppMnptbnB1'],
+    // composed: the organization webhooks guide's endpoint, with the secret its create call answers
+    'a webhook signing secret' => ['organizations/webhooks', ['id' => 'wep_011CZkZDf8HnUq2mTxRbVn4s', 'url' => 'https://example.com/anthropic-webhooks', 'name' => 'Enforcement actions', 'signing_secret' => 'whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw'], 'signing_secret', 'MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw'],
+]);
+
+test('an answer without a credential reaches Laravel\'s events as it came, a url in it kept', function () {
+    config(['anthropic.http.laravel_events' => true]);
+    // composed: a url that isn't one of the profile answers'
+    $body = '{"type":"message", "url": "https://example.com/report", "content": []}';
+    Http::fake(['api.anthropic.com/*' => Http::response($body, 200, ['Content-Type' => 'application/json'])]);
+    $received = new ArrayObject;
+    Event::listen(fn (LaravelResponseReceived $event) => $received->append($event->response->body()));
+
+    Anthropic::request('GET', 'reports');
+
+    expect($received->getArrayCopy())->toBe([$body]);
 });

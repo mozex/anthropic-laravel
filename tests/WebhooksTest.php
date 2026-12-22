@@ -13,6 +13,7 @@ use Illuminate\Foundation\Http\Middleware\VerifyCsrfToken;
 use Illuminate\Http\Request;
 use Illuminate\Routing\RouteCollection;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Route;
 use Tests\TestCase;
 
@@ -146,6 +147,28 @@ test('the test helper posts to the route wherever the app registered it', functi
     $response = $this->postAnthropicWebhook(enforcementWebhook())->assertNoContent();
 
     expect($response->baseRequest->path())->toBe('api/anthropic/webhooks');
+});
+
+test('a delivery without the deprecated data.id goes through, its resource read from the field that replaces it', function () {
+    Event::fake([WebhookReceived::class]);
+    // composed: the guide's event as the webhooks reference has it once the deprecated `id` is gone
+    $event = enforcementWebhook();
+    $event['data'] = ['type' => 'user_profile.enforcement_action_opened', 'user_profile_id' => 'uprof_011CZkZCu8hGbp5mYRQgUmz9', 'organization_id' => null];
+
+    $this->postAnthropicWebhook($event)->assertNoContent();
+
+    Event::assertDispatched(WebhookReceived::class, fn (WebhookReceived $received): bool => $received->event->data->id === 'uprof_011CZkZCu8hGbp5mYRQgUmz9');
+});
+
+test('a delivery whose signature verifies but that isn\'t an event is reported and acknowledged, never answered as forged', function () {
+    Exceptions::fake();
+    Event::fake([WebhookReceived::class]);
+
+    // composed: signed with the endpoint's secret, so a retry would read no better
+    $this->postAnthropicWebhook('{"type":"event"}')->assertNoContent();
+
+    Event::assertNotDispatched(WebhookReceived::class);
+    Exceptions::assertReported(fn (WebhookException $e): bool => str_contains($e->getMessage(), 'Error parsing webhook body'));
 });
 
 test('a missing signing key is the app\'s error, not a 400', function () {

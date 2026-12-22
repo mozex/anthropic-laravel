@@ -19,7 +19,7 @@ It creates the skill and prints its ID. Push each later change as a new version 
 php artisan anthropic:skills:push resources/skills/financial_skill --skill=skill_01AbCdEfGhIjKlMnOpQrStUv
 ```
 
-`--display-name` labels a new skill (its `SKILL.md` name without it), `--disk=s3` reads the directory from a disk, and `--connection` picks the Anthropic connection. A version is a whole snapshot, so every push sends every file.
+`--display-name` labels a new skill (its `SKILL.md` name without it), `--disk=s3` reads the directory from a disk, and `--connection` picks the Anthropic connection. A version is a whole snapshot, so every push sends every file. A blank path, `--skill`, `--disk` or `--connection` is refused, and so is a directory without a `SKILL.md` at its top, so an unset variable in a deploy script can't upload your app.
 
 ## Creating a skill from a disk
 

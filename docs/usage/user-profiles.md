@@ -42,7 +42,7 @@ Every `create()` makes a new profile, so create it once. For a company you resel
 
 ## Attributing requests
 
-Send the stored ID through `withOptions()`; it goes out as the `anthropic-user-profile-id` header:
+Send the stored ID through `withOptions()`; it goes out as the `anthropic-user-profile-id` header, or in the body on the two Amazon Bedrock drivers, since Bedrock ignores the header:
 
 ```php
 $response = Anthropic::withOptions(['user_profile_id' => $request->user()->anthropic_profile_id])
@@ -54,7 +54,7 @@ $response = Anthropic::withOptions(['user_profile_id' => $request->user()->anthr
     ]);
 ```
 
-It works the same way on token counting and on batches, where it covers every request in the batch.
+It works the same way on token counting and on batches, where it covers every request in the batch. The ID can't be null: a user who signed up before you added profiles, or whose queued listener hasn't run yet, needs a profile before this call, or the option left out.
 
 ## Reacting to restrictions
 
