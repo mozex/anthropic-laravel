@@ -11,7 +11,7 @@ use Illuminate\Support\Facades\Date;
 
 /**
  * The organization's usage and cost from the Usage and Cost Analytics API, summed by one dimension over the last days,
- * for `anthropic:usage --organization`, `anthropic:cost` and the usage digest. Every view covers the same whole UTC
+ * for `anthropic:usage --organization`, `anthropic:cost` and the usage digest. Every `--by` covers the same whole UTC
  * hours, at most 31 days (the API's span); a cost is summed exactly, in millionths of a cent, and rounded once.
  *
  * @internal
@@ -28,9 +28,9 @@ class OrganizationUsage
     public const MAX_DAYS = 31;
 
     /**
-     * The analytics data's lag, which every view states.
+     * The analytics data's lag, which both commands state.
      */
-    public const FRESHNESS = 'The figures usually lag the usage by about 4 hours (up to a day), and can change until about a week after the month ends.';
+    public const FRESHNESS = 'The figures usually lag the usage by about 4 hours (up to a day), and can change later.';
 
     /**
      * The tokens of the last days before `$now` (the current hour by default), by the dimension, the most first (by

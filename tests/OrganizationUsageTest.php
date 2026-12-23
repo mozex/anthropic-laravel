@@ -201,8 +201,8 @@ test('anthropic:cost sums exact cents into dollars, rounded once, by workspace, 
         && $parameters['starting_at'] === '2026-10-01T12:00:00Z');
 });
 
-test('the usage digest reads the last days by model and mails tokens and cost, or gives them as an array', function () {
-    Anthropic::fake([
+test('the usage digest reads the last whole days by model and mails tokens and cost, or gives them as an array', function () {
+    $fake = Anthropic::fake([
         analyticsUsage([analyticsUsageRow(), analyticsUsageRow('claude-haiku-4-5', 1000, 500, 3)]),
         analyticsCost([analyticsCostRow(), analyticsCostRow('claude-haiku-4-5', '1520.500000', 12)]),
     ]);
@@ -212,16 +212,26 @@ test('the usage digest reads the last days by model and mails tokens and cost, o
     Notification::route('mail', 'ops@example.com')->notify($digest);
 
     Notification::assertSentOnDemand(UsageDigest::class, function (UsageDigest $notification, array $channels, AnonymousNotifiable $notifiable): bool {
-        $lines = $notification->toMail($notifiable)->introLines;
+        $mail = $notification->toMail($notifiable);
+        $lines = $mail->introLines;
 
         return $channels === ['mail'] && $notifiable->routes === ['mail' => 'ops@example.com']
-            && $lines[0] === 'Over the last 7 days, the organization spent $428.01 on 131 requests.'
+            && $mail->subject === 'Claude usage, 2026-10-23 to 2026-10-29'
+            && $lines[0] === 'From 2026-10-23 to 2026-10-29 (UTC), the organization spent $428.01 on 131 requests.'
             && $lines[1] === 'claude-opus-5-5: 5,375,500 tokens, $412.80'
-            && $lines[2] === 'claude-haiku-4-5: 3,201,500 tokens, $15.21';
+            && $lines[2] === 'claude-haiku-4-5: 3,201,500 tokens, $15.21'
+            && str_starts_with($lines[3], 'These are whole UTC days that ended at least 24 hours ago');
     });
+
+    // the same window for both, ending at the midnight at least 24 hours back (it's 12:34 on October 31)
+    $window = fn (string $method, array $parameters): bool => $parameters === ['starting_at' => '2026-10-23T00:00:00Z', 'ending_at' => '2026-10-30T00:00:00Z', 'limit' => 1000, 'group_by' => ['model']];
+    $fake->assertSentOn('organization', AnalyticsUsage::class, $window);
+    $fake->assertSentOn('organization', AnalyticsCost::class, $window);
 
     expect($digest->toArray(new AnonymousNotifiable))->toBe([
         'days' => 7,
+        'from' => '2026-10-23',
+        'to' => '2026-10-29',
         'usage' => [
             'claude-opus-5-5' => ['requests' => 128, 'input' => 1284500, 'output' => 891000, 'cache_read' => 3200000, 'cache_write' => 0],
             'claude-haiku-4-5' => ['requests' => 3, 'input' => 1000, 'output' => 500, 'cache_read' => 3200000, 'cache_write' => 0],
@@ -233,10 +243,41 @@ test('the usage digest reads the last days by model and mails tokens and cost, o
     ])->and(unserialize(serialize($digest)))->toEqual($digest);
 });
 
+test('a digest\'s days are UTC ones that ended at least 24 hours ago, whatever the app\'s timezone, and the next digest starts where they end', function (string $now, int $days, string $start, string $end, string $dates) {
+    $timezone = date_default_timezone_get();
+    date_default_timezone_set('America/New_York');
+
+    try {
+        $this->travelTo($now);
+        $fake = Anthropic::fake([analyticsUsage([]), analyticsCost([])]);
+        $digest = UsageDigest::lastDays($days);
+    } finally {
+        date_default_timezone_set($timezone);
+    }
+
+    $window = fn (string $method, array $parameters): bool => [$parameters['starting_at'], $parameters['ending_at']] === [$start, $end];
+    $fake->assertSentOn('organization', AnalyticsUsage::class, $window);
+    $fake->assertSentOn('organization', AnalyticsCost::class, $window);
+
+    $mail = $digest->toMail(new AnonymousNotifiable);
+
+    expect($mail->subject)->toBe("Claude usage, {$dates}")
+        ->and($mail->introLines[0])->toBe(($days === 1 ? 'On' : 'From')." {$dates} (UTC), the organization spent $0.00 on 0 requests.");
+})->with([
+    // Mondays at 8:00 in New York: over the week its clocks go back, then on a worker running late
+    'a week' => ['2026-10-26 08:00:01', 7, '2026-10-18T00:00:00Z', '2026-10-25T00:00:00Z', '2026-10-18 to 2026-10-24'],
+    'the next week' => ['2026-11-02 08:00:01', 7, '2026-10-25T00:00:00Z', '2026-11-01T00:00:00Z', '2026-10-25 to 2026-10-31'],
+    'the week after, late' => ['2026-11-09 08:41:10', 7, '2026-11-01T00:00:00Z', '2026-11-08T00:00:00Z', '2026-11-01 to 2026-11-07'],
+    // 19:00 in New York is midnight UTC
+    'a day, the minute before midnight UTC' => ['2026-12-10 18:59:59', 1, '2026-12-08T00:00:00Z', '2026-12-09T00:00:00Z', '2026-12-08'],
+    'a day, at midnight UTC' => ['2026-12-10 19:00:00', 1, '2026-12-09T00:00:00Z', '2026-12-10T00:00:00Z', '2026-12-09'],
+    'the longest' => ['2026-12-10 19:00:00', 31, '2026-11-09T00:00:00Z', '2026-12-10T00:00:00Z', '2026-11-09 to 2026-12-09'],
+]);
+
 test('lastDays() builds the subclass it\'s called on, for 1 to 31 days', function () {
     Anthropic::fake([analyticsUsage([analyticsUsageRow()]), analyticsCost([analyticsCostRow()])]);
 
-    $queued = new class(0, [], []) extends UsageDigest implements ShouldQueue {};
+    $queued = new class(0, '', '', [], []) extends UsageDigest implements ShouldQueue {};
 
     expect($queued::lastDays(3))->toBeInstanceOf($queued::class)
         ->and(fn () => UsageDigest::lastDays(60))->toThrow(InvalidArgumentException::class, 'A usage digest covers 1 to 31 days, not 60.');

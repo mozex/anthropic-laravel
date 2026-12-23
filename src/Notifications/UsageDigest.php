@@ -10,13 +10,13 @@ use Illuminate\Bus\Queueable;
 use Illuminate\Notifications\Messages\MailMessage;
 use Illuminate\Notifications\Notification;
 use Illuminate\Support\Facades\Date;
-use Illuminate\Support\Str;
 use InvalidArgumentException;
 
 /**
- * The organization's tokens and cost by model over the last days, from the Admin API's Usage and Cost Analytics API,
- * read when it's built: `UsageDigest::lastDays(7)` in a scheduled task, sent by mail. Its figures are plain arrays, so
- * a subclass can implement `ShouldQueue`, or add the database channel in `via()`, which stores `toArray()`;
+ * The organization's tokens and cost by model over whole UTC days, from the Admin API's Usage and Cost Analytics API,
+ * read when it's built: `UsageDigest::lastDays(7)` in a scheduled task, sent by mail. The days end at least 24 hours
+ * back, as late as the data can be, so digests of 7 days sent each week cover every day once. The figures are plain
+ * arrays, so a subclass can implement `ShouldQueue`, or add the database channel in `via()`, which stores `toArray()`;
  * `lastDays()` builds the subclass it's called on.
  *
  * @phpstan-consistent-constructor
@@ -26,17 +26,22 @@ class UsageDigest extends Notification
     use Queueable;
 
     /**
+     * @param  string  $from  the first day, as `2026-09-01`
+     * @param  string  $to  the last day, included
      * @param  array<string, array{requests: int, input: int, output: int, cache_read: int, cache_write: int}>  $usage
      * @param  array<string, array{requests: int, micro_cents: int}>  $cost  in millionths of a cent
      */
     public function __construct(
         public readonly int $days,
+        public readonly string $from,
+        public readonly string $to,
         public readonly array $usage,
         public readonly array $cost,
     ) {}
 
     /**
-     * The digest of the last days (1 to 31, the API's span), read now with the `admin_key`.
+     * The digest of the last whole UTC days (1 to 31, the API's span) that ended at least 24 hours ago, read now with
+     * the `admin_key`.
      */
     public static function lastDays(int $days = 7): static
     {
@@ -45,10 +50,16 @@ class UsageDigest extends Notification
         }
 
         $organization = app(AnthropicManager::class)->organization();
-        // one window for both, should an hour turn between the two requests
-        $now = Date::now();
+        // up to now, the hours whose data is still on its way would be in no digest: the next one starts where this ends
+        $end = Date::now()->toImmutable()->utc()->subDay()->startOfDay();
 
-        return new static($days, OrganizationUsage::usage($organization, $days, 'model', $now), OrganizationUsage::cost($organization, $days, 'model', $now));
+        return new static(
+            $days,
+            $end->subDays($days)->toDateString(),
+            $end->subDay()->toDateString(),
+            OrganizationUsage::usage($organization, $days, 'model', $end),
+            OrganizationUsage::cost($organization, $days, 'model', $end),
+        );
     }
 
     /**
@@ -61,11 +72,13 @@ class UsageDigest extends Notification
 
     public function toMail(object $notifiable): MailMessage
     {
-        $lastDays = "the last {$this->days} ".Str::plural('day', $this->days);
+        [$subject, $line] = $this->from === $this->to
+            ? [$this->from, "On {$this->from}"]
+            : ["{$this->from} to {$this->to}", "From {$this->from} to {$this->to}"];
 
         $mail = (new MailMessage)
-            ->subject("Claude usage over {$lastDays}")
-            ->line("Over {$lastDays}, the organization spent \$".OrganizationUsage::dollars(array_sum(array_column($this->cost, 'micro_cents'))).' on '.number_format(array_sum(array_column($this->usage, 'requests'))).' requests.');
+            ->subject("Claude usage, {$subject}")
+            ->line("{$line} (UTC), the organization spent \$".OrganizationUsage::dollars(array_sum(array_column($this->cost, 'micro_cents'))).' on '.number_format(array_sum(array_column($this->usage, 'requests'))).' requests.');
 
         foreach (array_unique([...array_keys($this->cost), ...array_keys($this->usage)]) as $model) {
             $usage = $this->usage[$model] ?? null;
@@ -74,14 +87,14 @@ class UsageDigest extends Notification
             $mail->line("{$model}: ".number_format($tokens).' tokens, $'.OrganizationUsage::dollars($this->cost[$model]['micro_cents'] ?? 0));
         }
 
-        return $mail->line(OrganizationUsage::FRESHNESS);
+        return $mail->line('These are whole UTC days that ended at least 24 hours ago, since the data can be a day late. The figures can still change later.');
     }
 
     /**
-     * @return array{days: int, usage: array<string, array{requests: int, input: int, output: int, cache_read: int, cache_write: int}>, cost: array<string, array{requests: int, micro_cents: int}>}
+     * @return array{days: int, from: string, to: string, usage: array<string, array{requests: int, input: int, output: int, cache_read: int, cache_write: int}>, cost: array<string, array{requests: int, micro_cents: int}>}
      */
     public function toArray(object $notifiable): array
     {
-        return ['days' => $this->days, 'usage' => $this->usage, 'cost' => $this->cost];
+        return ['days' => $this->days, 'from' => $this->from, 'to' => $this->to, 'usage' => $this->usage, 'cost' => $this->cost];
     }
 }

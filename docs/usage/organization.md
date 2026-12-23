@@ -168,7 +168,7 @@ php artisan anthropic:cost                              # US dollars, the last 3
 php artisan anthropic:cost --by=workspace
 ```
 
-`Anthropic\Laravel\Notifications\UsageDigest` mails the same figures by model. `lastDays()` reads them when it's built, so schedule it:
+`Anthropic\Laravel\Notifications\UsageDigest` mails tokens and cost by model. `lastDays()` reads them when it's built, so schedule it:
 
 ```php
 use Anthropic\Laravel\Notifications\UsageDigest;
@@ -176,10 +176,13 @@ use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Schedule;
 
 Schedule::call(fn () => Notification::route('mail', 'ops@example.com')->notify(UsageDigest::lastDays(7)))
-    ->weeklyOn(1, '8:00');
+    ->weeklyOn(1, '8:00')
+    ->timezone('UTC');
 ```
 
-Its figures are plain arrays, so a subclass that implements `ShouldQueue` queues it, and one whose `via()` adds `database` stores its `toArray()`; `lastDays()` builds the subclass you call it on. For anything else, read the API directly. It's in beta, and the client adds its beta header for you:
+The digest covers whole UTC days that ended at least 24 hours ago, because the data can be a day late: one sent on Monday at 8:00 UTC runs from Sunday to Saturday. Ask for as many days as your schedule has between two digests, and each day lands in exactly one of them. Keep the schedule in UTC, where no clock change skips a run or moves it to another day. Months differ in length, so a digest on the 1st of each month asks for `now('UTC')->subMonthNoOverflow()->daysInMonth` days. The mail names its first and last day.
+
+Its figures are plain arrays, so a subclass that implements `ShouldQueue` queues it, and one whose `via()` adds `database` stores its `toArray()` when you notify a model (Laravel skips that channel for `Notification::route()`); `lastDays()` builds the subclass you call it on. For anything else, read the API directly. It's in beta, and the client adds its beta header for you:
 
 ```php
 use Anthropic\Laravel\Facades\Anthropic;
@@ -195,7 +198,7 @@ foreach ($rows as $row) {
 }
 ```
 
-The figures usually lag the usage by about 4 hours (up to a day) and can change until about a week after the month ends. `--by=day` covers the same whole UTC hours as the other views, so its first and last days are partial. The older `usageReport()` and `costReport()` calls still work, but the analytics API replaces them.
+The figures usually lag the usage by about 4 hours (up to a day) and can change later, so the commands, which read up to the current hour, run low on the last hours. `--by=day` covers the same whole UTC hours as the other views, so its first and last days are partial. The older `usageReport()` and `costReport()` calls still work, but the analytics API replaces them.
 
 ## Service accounts
 
@@ -208,17 +211,19 @@ Service accounts are the identities that service account keys and workload ident
     'org-admin' => [
         'federation' => [
             'rule_id' => env('ANTHROPIC_ORG_ADMIN_RULE_ID'),
-            'organization_id' => env('ANTHROPIC_ORGANIZATION_ID'),
+            'organization_id' => env('ANTHROPIC_ORG_ADMIN_ORGANIZATION_ID'),
             'service_account_id' => env('ANTHROPIC_ORG_ADMIN_SERVICE_ACCOUNT_ID'),
-            'identity_token_file' => env('ANTHROPIC_IDENTITY_TOKEN_FILE'),
+            'identity_token_file' => env('ANTHROPIC_ORG_ADMIN_IDENTITY_TOKEN_FILE'),
         ],
-        'workspace_id' => null,
+        'workspace_id' => null, // name a wrkspc_ ID when the rule covers more than one workspace
     ],
 
     // your own machine, after `ant auth login --profile admin --scope "org:admin"`:
     // 'org-admin' => ['profile' => 'admin', 'workspace_id' => null],
 ],
 ```
+
+Give the server an identity token of its own for this connection, not a second path to the one your app signs in with. A token with a `jti` claim is good for one exchange, so whichever connection used it first would leave the other refused until the file rotates. The variables have their own names because `ANTHROPIC_ORGANIZATION_ID` and `ANTHROPIC_IDENTITY_TOKEN_FILE` fill the default connection's `federation` block, and an app that runs on laravel/ai's key would then fail for want of a rule.
 
 A token pasted into `auth_token` would stop working when it expires, and interactive ones are short-lived. A federated token acts as a service account, so some calls, such as creating an admin service account, need your own login.
 
