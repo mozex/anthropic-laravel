@@ -2,6 +2,17 @@
 
 All notable changes to `anthropic-laravel` will be documented in this file.
 
+## 1.17.1 - 2026-12-23
+
+### What's Changed
+
+* Guzzle 8 is supported, so `composer require mozex/anthropic-laravel` works in a new Laravel 13 app. Those apps come with Guzzle 8, which this package didn't allow.
+* Requires `mozex/anthropic-php` 1.17.1, which makes streams, timeouts and errors work on Guzzle 8 the way they do on Guzzle 7.
+
+If you installed an earlier version with `-W`, which took Guzzle back to 7, `composer update` brings Guzzle 8 back.
+
+**Full Changelog**: https://github.com/mozex/anthropic-laravel/compare/1.17.0...1.17.1
+
 ## 1.17.0 - 2026-12-23
 
 ### What's Changed
@@ -228,6 +239,7 @@ foreach ($response->usage->iterations ?? [] as $iteration) {
 
 
 
+
 ```
 #### Improved
 
@@ -276,6 +288,7 @@ $response = Anthropic::messages()->create([
         ],
     ]],
 ]);
+
 
 
 
