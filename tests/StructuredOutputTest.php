@@ -294,6 +294,44 @@ test('only a reply that fails the check is tried again, and retries: 0 tries non
     'a tool call' => [fn () => CreateResponse::fake(['content' => [Blocks::text('{"name": "John Smith"}'), Blocks::toolUse('get_weather', ['location' => 'San Francisco, CA'])], 'stop_reason' => 'tool_use']), 'invalid', 1],
 ]);
 
+test('a reply that never matched the schema gets the same request again, up to the retries', function () {
+    // composed: the page on output that never matches says content can be empty
+    $failed = fn (): CreateResponse => CreateResponse::fake(['content' => [], 'stop_reason' => 'schema_enforcement_failed']);
+    $fake = Anthropic::fake([$failed(), structuredReply(), $failed(), $failed(), $failed()]);
+
+    $contact = Anthropic::messages()->structured(structuredRequest(), StructuredContact::class);
+    $sent = $fake->sent(Messages::class);
+
+    expect($contact->email)->toBe('john@example.com')
+        ->and($sent)->toHaveCount(2)
+        ->and(json_encode($sent[1]->args()[0]))->toBe(json_encode($sent[0]->args()[0]))
+        ->and(fn () => Anthropic::messages()->structured(structuredRequest(), StructuredContact::class))->toThrow(StructuredOutputException::class, 'never matched the schema')
+        ->and($fake->sent(Messages::class))->toHaveCount(4)
+        ->and(fn () => Anthropic::messages()->structured(structuredRequest(), StructuredContact::class, retries: 0))->toThrow(StructuredOutputException::class, 'never matched the schema')
+        ->and($fake->sent(Messages::class))->toHaveCount(5);
+});
+
+test('a paused turn goes on in its container, and a schema that then fails starts the turn over', function () {
+    // composed: the pause_turn page's flow in the default fake's envelope, with the code execution page's container ID
+    $paused = fn (): CreateResponse => CreateResponse::fake(['content' => [Blocks::text('Let me search.')], 'stop_reason' => 'pause_turn', 'container' => ['id' => 'container_011CRrLVTn2mHGgrjvFXRUvj', 'expires_at' => '2025-08-14T20:20:42.574Z']]);
+    $fake = Anthropic::fake([$paused(), CreateResponse::fake(['content' => [], 'stop_reason' => 'schema_enforcement_failed']), structuredReply()]);
+
+    expect(Anthropic::messages()->structured(structuredRequest(), StructuredContact::class)->email)->toBe('john@example.com');
+
+    [$first, $second, $third] = array_map(fn ($request): array => $request->args()[0], $fake->sent(Messages::class));
+
+    expect($second['messages'])->toBe([...$first['messages'], ['role' => 'assistant', 'content' => [Blocks::text('Let me search.')]]])
+        ->and($second['container'])->toBe('container_011CRrLVTn2mHGgrjvFXRUvj')
+        ->and(json_encode($third))->toBe(json_encode($first));
+});
+
+test('a turn that never stops pausing throws after five', function () {
+    $fake = Anthropic::fake(array_map(fn (): CreateResponse => CreateResponse::fake(['content' => [Blocks::text('Let me search.')], 'stop_reason' => 'pause_turn']), range(1, 7)));
+
+    expect(fn () => Anthropic::messages()->structured(structuredRequest(), StructuredContact::class))->toThrow(StructuredOutputException::class, 'paused')
+        ->and($fake->sent(Messages::class))->toHaveCount(6);
+});
+
 test('with rules, an enum in another case passes as its declared case, and a failure carries the reply text', function () {
     // composed: the page's reply, its plan in another case, then twice with an email the rule rejects
     $fake = Anthropic::fake([

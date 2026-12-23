@@ -50,6 +50,12 @@ The Files API is generally available. If you put `files-api-2025-04-14` in `conf
 
 This release requires `mozex/anthropic-php` 1.17. Read its [upgrade notes](https://github.com/mozex/anthropic-php/blob/main/UPGRADING.md#to-1170) as well.
 
+### structured() Tries A Failed Schema And A Paused Turn Again
+
+**Likelihood Of Impact: Low**
+
+`Anthropic::messages()->structured()` sends the same request again when the reply stops with `schema_enforcement_failed` (new on models later than Claude 5.5), out of its `retries`, and resumes a turn Claude paused for a server tool, up to five times. Each is a billed call. A paused turn used to throw at once.
+
 ### The Messages Resource Gains thread() And toolRunner()
 
 **Likelihood Of Impact: Low**

@@ -9,7 +9,7 @@ A message thread keeps the conversation on the API's side, so each turn sends on
 use Anthropic\Laravel\Facades\Anthropic;
 
 $thread = Anthropic::messages()->thread([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'system' => 'You help customers of '.config('app.name').'.',
 ]);
@@ -38,7 +38,7 @@ use Illuminate\Support\Facades\Cache;
 Cache::put("support-chat:{$user->id}", Arr::except($thread->parameters(), 'tools'), now()->addHour());
 
 $thread = Anthropic::messages()->thread([
-    ...Cache::get("support-chat:{$user->id}", ['model' => 'claude-sonnet-5-5', 'max_tokens' => 1024]),
+    ...Cache::get("support-chat:{$user->id}", ['model' => 'claude-sonnet-5-6', 'max_tokens' => 1024]),
     'tools' => $tools,
 ]);
 ```
@@ -55,9 +55,9 @@ To keep a conversation in your database instead, every turn locked and stored, s
 
 ## What it handles for you
 
-When the API has lost the thread or it was continued elsewhere, the turn goes again as a new thread with the whole history. The API keeps the `system` prompt and `tools` a thread was created with, so a turn that would continue the thread with different ones throws a `LogicException` before anything is sent.
+When the API has lost the thread or it was continued elsewhere, the turn goes again as a new thread with the whole history. The API keeps the `system` prompt and `tools` a thread was created with, so a turn that would continue the thread with different ones throws a `LogicException` before anything is sent. It holds a thread to its `model`, `thinking` and `output_config` too, among others, and answers a changed one with a 400 (`thread_fingerprint_mismatch`), so give an output format when you build the thread.
 
-A refusal isn't recorded, its message is taken back, and the next turn starts a new thread, as does a reply from one of your `ANTHROPIC_FALLBACK_MODELS`. A reply that ran out of tokens on a tool call starts one too, without that call unless your message holds its result. The fallback models only step in on a turn that sends the whole history: a turn continuing a thread carries just its new messages, which another model can't answer. So when a continuing turn is refused and you have fallback models, send the same message again, and it goes as a new thread the fallbacks can take:
+A refusal isn't recorded, its message is taken back, and the next turn starts a new thread, as does a reply from one of your `ANTHROPIC_FALLBACK_MODELS`. Output that never matched its schema (`stop_reason` `schema_enforcement_failed`, on models later than Claude 5.5) is dropped the same way, but there the request was fine, so send the message again. A reply that ran out of tokens on a tool call starts a new thread too, without that call unless your message holds its result. The fallback models only step in on a turn that sends the whole history: a turn continuing a thread carries just its new messages, which another model can't answer. So when a continuing turn is refused and you have fallback models, send the same message again, and it goes as a new thread the fallbacks can take:
 
 ```php
 $continuing = $thread->previousMessageId() !== null;

@@ -147,7 +147,9 @@ class Messages implements MessagesContract
      * Asks for structured output and returns it: the class built, or the checked value. `$schema` is anything
      * `Schema::format()` takes; with a rules array, the reply is checked against every rule by Laravel's validator.
      * A reply that fails gets `$retries` more tries, with the reply and what's wrong with it sent back (a billed call
-     * each), unless it also calls a tool; a refusal, a cut-off reply and one without JSON throw at once.
+     * each), unless it also calls a tool. One that never matched the schema (`schema_enforcement_failed`) gets them too, the
+     * same request sent again, as the API's docs say. A paused turn goes on, five times at most, and a refusal, a cut-off
+     * reply and one without JSON throw at once.
      *
      * @template T of object
      *
@@ -162,24 +164,41 @@ class Messages implements MessagesContract
         $outputConfig = is_array($parameters['output_config'] ?? null) ? $parameters['output_config'] : [];
         $parameters['output_config'] = [...$outputConfig, 'format' => Schema::format($schema)];
 
+        $turn = $request = $parameters;
+        $pauses = 0;
+
         while (true) {
-            $response = $this->create($parameters);
+            $response = $this->create($request);
 
             try {
                 return $this->parsed($response, $schema);
             } catch (StructuredOutputException $e) {
+                $messages = [
+                    ...(is_array($request['messages'] ?? null) ? $request['messages'] : []),
+                    ['role' => 'assistant', 'content' => $response->toArray()['content']],
+                ];
+
+                if ($e->reason === 'pause_turn' && $pauses++ < 5) {
+                    $request = MessageThread::withContainerOf([...$request, 'messages' => $messages], $response);
+
+                    continue;
+                }
+
+                if ($e->reason === 'schema_enforcement_failed' && $retries-- > 0) {
+                    // the whole turn again: the reply is discarded, with the paused ones that led to it
+                    $request = $turn;
+
+                    continue;
+                }
+
                 // a reply calling a tool can't be answered with text alone: its tool_use needs a tool_result
                 if ($e->reason !== 'invalid' || $response->stop_reason === 'tool_use' || $retries < 1) {
                     throw $e;
                 }
 
                 $retries--;
-                $messages = is_array($parameters['messages'] ?? null) ? $parameters['messages'] : [];
-                $parameters['messages'] = [
-                    ...$messages,
-                    ['role' => 'assistant', 'content' => $response->toArray()['content']],
-                    ['role' => 'user', 'content' => "Your reply doesn't match the schema:\n- ".implode("\n- ", $e->errors)."\nAnswer again, fixing these."],
-                ];
+                $messages[] = ['role' => 'user', 'content' => "Your reply doesn't match the schema:\n- ".implode("\n- ", $e->errors)."\nAnswer again, fixing these."];
+                $turn = $request = [...$request, 'messages' => $messages];
             }
         }
     }

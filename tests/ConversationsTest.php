@@ -328,6 +328,54 @@ test('a run Claude refuses is taken back whole, so the next turn doesn\'t send w
     ];
 });
 
+test('a run whose reply never matched its schema keeps the turns it finished, and goes on from them without running a tool again', function (string $mode) {
+    $ran = 0;
+    $tools = [Anthropic::tool(function () use (&$ran): string {
+        $ran++;
+
+        return '12:00';
+    }, name: 'get_time')];
+    $call = CreateResponse::fake(['id' => 'msg_011CgZT9wyRuVTS1vFiVBniU', 'stop_reason' => 'tool_use', 'content' => [Blocks::toolUse('get_time')]]);
+    $failed = CreateResponse::fake(['id' => 'msg_011CgZT9zeQfqX2AGTJXoTEF', 'stop_reason' => 'schema_enforcement_failed', 'content' => []]);
+    Anthropic::fake([$call, $failed, conversationAnswer()]);
+    $conversation = Conversation::start([...conversationParameters(), 'tools' => $tools], mode: $mode);
+
+    $reply = $conversation->runTools($tools, 'What time is it?');
+    $kept = $conversation->messages()->pluck('role')->all();
+    $final = Conversation::query()->findOrFail($conversation->id)->runTools($tools);
+    $requests = conversationRequests();
+
+    expect($reply->stop_reason)->toBe('schema_enforcement_failed')
+        ->and($kept)->toBe(['user', 'assistant', 'user'])
+        ->and($final->stop_reason)->toBe('end_turn')
+        ->and($ran)->toBe(1)
+        // the same messages as the request that failed, the tool's result last
+        ->and(array_column($requests[2]['messages'], 'role'))->toBe(['user', 'assistant', 'user'])
+        ->and($requests[2]['messages'][2]['content'][0]['content'])->toBe('12:00')
+        ->and($requests[2]['thread'] ?? null)->toBe($mode === Conversation::THREAD ? ['type' => 'create'] : null)
+        ->and($conversation->messages()->count())->toBe(4);
+})->with([Conversation::REPLAY, Conversation::THREAD]);
+
+test('a turn whose first reply never matched its schema stores nothing of it, so the caller sends its message again', function (string $mode, Closure $turn) {
+    $failed = CreateResponse::fake(['id' => 'msg_011CgZT9zeQfqX2AGTJXoTEF', 'stop_reason' => 'schema_enforcement_failed', 'content' => []]);
+    Anthropic::fake([conversationAnswer('msg_01XFDUDYJgAACzvnptvVoYEL'), $failed, conversationAnswer()]);
+    $tools = [Anthropic::tool(fn (): string => '12:00', name: 'get_time')];
+    $conversation = Conversation::start([...conversationParameters(), 'tools' => $tools], mode: $mode);
+    $conversation->send('Hello');
+
+    expect($turn($conversation, $tools)->stop_reason)->toBe('schema_enforcement_failed')
+        ->and($conversation->messages()->pluck('role')->all())->toBe(['user', 'assistant']);
+
+    $turn(Conversation::query()->findOrFail($conversation->id), $tools);
+    $requests = conversationRequests();
+
+    expect(array_column($requests[2]['messages'], 'role'))->toBe(['user', 'assistant', 'user'])
+        ->and($conversation->messages()->count())->toBe(4);
+})->with([Conversation::REPLAY, Conversation::THREAD])->with([
+    'send()' => [fn (Conversation $conversation, array $tools) => $conversation->send('And again')],
+    'runTools()' => [fn (Conversation $conversation, array $tools) => $conversation->runTools($tools, 'And again')],
+]);
+
 test('a call nothing answered never keeps a conversation from going on', function (Closure $turn, CreateResponse|StreamResponse $reply) {
     Anthropic::fake([$reply, conversationAnswer()]);
     $conversation = Conversation::start(conversationParameters());

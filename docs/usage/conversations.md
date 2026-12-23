@@ -27,7 +27,7 @@ Start one with `create()`'s fields, then send turns:
 
 ```php
 $conversation = $request->user()->startClaudeConversation([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'system' => 'You help customers of '.config('app.name').'.',
 ]);
@@ -69,7 +69,7 @@ The turn is stored when the stream ends, with what arrived when it ends early, a
 $reply = $conversation->runTools([LookupOrder::class], 'Where is order 1234?');
 ```
 
-A plain `send()` after that can get a reply that calls a tool. Nothing answers it for you, not even a later `runTools()`, so send the result back yourself, a user message holding its `tool_result` blocks, or keep tool conversations on `runTools()`. A run that fails partway, an overloaded API say, keeps the turns it finished: their tools have run and their replies were billed. Call `runTools()` again without a message to go on. A run that fails before its first reply stores nothing, so send its message again. Neither does a run Claude refuses, at its first reply or after a few tools have run: a refused message left in the history gets every later turn refused too. Check the reply's `stop_reason` for `refusal` and have the user rephrase, but note that Claude no longer knows of the tools that had already run, and may run them again. The third argument holds fields for that run only, such as `['tool_choice' => ['type' => 'any']]`; a threaded conversation can't take a `system` there, since a thread keeps the one it started with.
+A plain `send()` after that can get a reply that calls a tool. Nothing answers it for you, not even a later `runTools()`, so send the result back yourself, a user message holding its `tool_result` blocks, or keep tool conversations on `runTools()`. A run that fails partway, an overloaded API say, keeps the turns it finished: their tools have run and their replies were billed. Call `runTools()` again without a message to go on, and do the same after a reply whose `stop_reason` is `schema_enforcement_failed` once a tool has run: only that reply is dropped, so no tool runs twice. A run that fails before its first reply stores nothing, so send its message again. Neither does a run Claude refuses, at its first reply or after a few tools have run: a refused message left in the history gets every later turn refused too. Check the reply's `stop_reason` for `refusal` and have the user rephrase, but note that Claude no longer knows of the tools that had already run, and may run them again. The third argument holds fields for that run only, such as `['max_tokens' => 4096]`; a threaded conversation can't take a `system` there, since a thread keeps the one it started with.
 
 An MCP server's `authorization_token` is never stored with the conversation. Give `mcp_servers` with each turn instead: `$conversation->send($message, ['mcp_servers' => [$server->toArray()]])`.
 

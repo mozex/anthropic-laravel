@@ -155,8 +155,8 @@ class Conversation extends Model
     /**
      * Runs the tool runner over the conversation until a reply makes no call, and stores every turn: `$message` first,
      * when given. A run that fails partway keeps the turns it finished, without a reply whose calls went unanswered;
-     * run it again without a message to go on. A run Claude refuses is taken back whole, as `send()` takes a refused
-     * message back. The tools' definitions stay with the conversation, their handlers don't.
+     * run it again without a message to go on, as after a reply that never matched its schema (`schema_enforcement_failed`).
+     * A run Claude refuses is taken back whole, as `send()` takes a refused message back. The tools' definitions stay with the conversation, their handlers don't.
      *
      * @param  list<class-string|object|array<array-key, mixed>>  $tools
      * @param  array<array-key, mixed>|string|null  $message
@@ -184,8 +184,10 @@ class Conversation extends Model
                 $thread->update([...array_fill_keys(array_keys($own), null), ...array_intersect_key($before, $own)]);
             }
 
-            // what Claude refused stays out of the history, or every later turn that sends it is refused too
-            if ($reply->stop_reason === 'refusal') {
+            // what Claude refused stays out of the history, or every later turn that sends it is refused too. Output that
+            // never matched its schema costs the run its last reply alone: the calls it had answered ran, so its turns stay,
+            // their results waiting for a run without a message; a run that had none takes its message back
+            if ($reply->stop_reason === 'refusal' || (MessageThread::discards($reply) && ! $this->isNew($thread->lastMessage()))) {
                 $thread->restore($unrun->toArray());
             }
 
