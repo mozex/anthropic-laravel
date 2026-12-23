@@ -109,7 +109,7 @@ Bedrock's model IDs carry the `anthropic.` prefix (`anthropic.claude-opus-5-5`),
 
 ```php
 $response = Anthropic::connection('azure')->messages()->create([
-    'model' => 'claude-opus-5-5', // the Foundry deployment's name
+    'model' => 'claude-sonnet-5-6', // the Foundry deployment's name
     'max_tokens' => 1024,
     'messages' => [['role' => 'user', 'content' => 'Hello, Claude']],
 ]);
