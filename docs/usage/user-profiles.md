@@ -72,7 +72,9 @@ foreach (Anthropic::userProfiles()->iterate(['enforcement_status' => ['restricte
 }
 ```
 
-`update()` changes a profile (`metadata` merges, and a value in `external_user_details` can't be cleared), `delete()` removes it, and `createActionUrl($id, ['action' => ['type' => 'enroll_end_user']])` gives a short-lived URL to send the customer to enroll in a program.
+On [Claude Platform on AWS](../reference/platforms.md) these fields can read `unrestricted` while a restriction or a ban is open, so don't rely on them there.
+
+`update()` changes a profile (`metadata` merges, and a value in `external_user_details` can't be cleared), `delete()` removes it, and `createActionUrl($id, ['action' => ['type' => 'enroll_end_user']])` gives a short-lived URL to send the customer to enroll in a program (`createEnrollmentUrl($id)` on Claude Platform on AWS, which has no action URLs).
 
 Under `Anthropic::fake()`, the calls are recorded under `Anthropic\Resources\UserProfiles`.
 

@@ -23,6 +23,7 @@ return [
         'identity_token_file' => env('ANTHROPIC_IDENTITY_TOKEN_FILE'),
         'identity_token' => env('ANTHROPIC_IDENTITY_TOKEN'),
     ],
+    'token_store' => env('ANTHROPIC_TOKEN_STORE'),
     'admin_key' => env('ANTHROPIC_ADMIN_KEY'),
     'request_timeout' => env('ANTHROPIC_REQUEST_TIMEOUT', 30),
     'connect_timeout' => env('ANTHROPIC_CONNECT_TIMEOUT'),
@@ -73,6 +74,7 @@ ANTHROPIC_BETA=context-management-2025-06-27,thinking-binding-controls-2026-08-0
 | `ANTHROPIC_SERVICE_ACCOUNT_ID` | None | The service account the federated token acts as (`svac_...`), optional since the rule names it |
 | `ANTHROPIC_IDENTITY_TOKEN_FILE` | None | The absolute path of your identity provider's token |
 | `ANTHROPIC_IDENTITY_TOKEN` | None | The identity token itself, in place of the file |
+| `ANTHROPIC_TOKEN_STORE` | The default cache store | The [cache store](./credentials.md#workload-identity-federation) a federation token is kept in |
 | `ANTHROPIC_ADMIN_KEY` | None | An Admin API key (`sk-ant-admin...`) for [`Anthropic::organization()`](../usage/organization.md) |
 | `ANTHROPIC_REQUEST_TIMEOUT` | `30` | HTTP request timeout in seconds |
 | `ANTHROPIC_CONNECT_TIMEOUT` | None | Seconds to wait while connecting (streamed requests ignore it) |
@@ -341,7 +343,7 @@ A few things to know before you set it:
 
 ## Upgrading an older config file
 
-A `config/anthropic.php` published by an earlier release lacks the newer keys (`auth_token`, `workspace_id`, `profile`, `federation`, `admin_key`, `connect_timeout`, `max_retries`, `middleware`, `fallback_models`, `http` and its `telescope` and `nightwatch` switches, `context`, `ledger`, `conversations`, `webhooks`, `headers`, `connections`, `api_version`, `base_url`), and the package doesn't merge its defaults into your file, so their variables do nothing until you add the keys. Copy them from the config block above, or run `php artisan anthropic:install` again: it names the keys your published file is missing and adds the `.env` lines you don't have yet.
+A `config/anthropic.php` published by an earlier release lacks the newer keys (`auth_token`, `workspace_id`, `profile`, `federation`, `token_store`, `admin_key`, `connect_timeout`, `max_retries`, `middleware`, `fallback_models`, `http` and its `telescope` and `nightwatch` switches, `context`, `ledger`, `conversations`, `webhooks`, `headers`, `connections`, `api_version`, `base_url`), and the package doesn't merge its defaults into your file, so their variables do nothing until you add the keys. Copy them from the config block above, or run `php artisan anthropic:install` again: it names the keys your published file is missing and adds the `.env` lines you don't have yet.
 
 ## Beta features
 

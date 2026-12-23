@@ -3,11 +3,11 @@ title: Webhooks
 weight: 10
 ---
 
-Anthropic can post events to your app instead of you polling: a Managed Agents session going idle, an agent or a vault changing, or an enforcement action opening on one of your [user profiles](./user-profiles.md) (those events aren't sent yet). The package gives you the route, verifies every delivery's signature, and hands you each event as a Laravel event. Webhooks are in beta.
+Anthropic can post events to your app instead of you polling: a Managed Agents session going idle, an agent or a vault changing, an encryption key or a storage bucket of yours failing (`external_key.*`, `external_storage.*`), or an enforcement action opening on one of your [user profiles](./user-profiles.md) (those last events aren't sent yet). The package gives you the route, verifies every delivery's signature, and hands you each event as a Laravel event. Webhooks are in beta.
 
 ## Receiving deliveries
 
-Create the endpoint in the Console (or, for user profile events, with the Admin API's organization webhooks) and put the `whsec_` signing secret you get once in your `.env`. With several endpoints, list their secrets comma-separated; each delivery is checked against them all:
+Create the endpoint in the Console (or, for encryption key, storage and user profile events, with the Admin API's organization webhooks) and put the `whsec_` signing secret you get once in your `.env`. With several endpoints, list their secrets comma-separated; each delivery is checked against them all:
 
 ```env
 ANTHROPIC_WEBHOOK_SIGNING_KEY=whsec_...
@@ -26,13 +26,14 @@ use Illuminate\Support\Facades\Route;
 Route::anthropicWebhooks(); // POST /anthropic/webhooks, named anthropic.webhooks
 ```
 
-The endpoint's URL is then `https://your-app.com/anthropic/webhooks` (in `routes/api.php` it gets the `/api` prefix). The route skips the CSRF check, since Anthropic sends no token, and answers a delivery whose signature doesn't verify, or that was signed more than five minutes ago, with a `400`. A missing or malformed signing key throws, so it shows up in your error tracking instead of as a stream of rejected deliveries. A signed delivery the package can't read as an event is reported there too, by its ID, and answered with a `204`, because a retry would read no better and Anthropic disables an endpoint that keeps failing. A `config/anthropic.php` published by an earlier release needs the `webhooks` array; `php artisan anthropic:install` names the keys yours lacks.
+The endpoint's URL is then `https://your-app.com/anthropic/webhooks` (in `routes/api.php` it gets the `/api` prefix). Register it exactly so, with `https`, your canonical host and no slash at the end: a redirect disables the endpoint at once, and Laravel's own `.htaccess` redirects a trailing slash. The route skips the CSRF check, since Anthropic sends no token, and answers a delivery whose signature doesn't verify, or that was signed more than five minutes ago, with a `400`. Your log gets the reason as a warning, at most once a minute for each reason, so a replaced secret or a server clock that drifted shows up before the endpoint is disabled. A missing or malformed signing key throws, so it shows up in your error tracking instead of as a stream of rejected deliveries. A signed delivery the package can't read as an event is reported there too, by its ID, and answered with a `204`, because a retry would read no better and Anthropic disables an endpoint that keeps failing. A `config/anthropic.php` published by an earlier release needs the `webhooks` array; `php artisan anthropic:install` names the keys yours lacks.
 
 ## Handling events
 
 Each verified delivery dispatches `Anthropic\Laravel\Events\WebhookReceived`. Its event carries IDs, not objects, so fetch what changed. Queue the listener: the route answers `204` right away, and organization webhooks count a delivery unanswered after five seconds as failed.
 
 ```php
+use Anthropic\Exceptions\NotFoundException;
 use Anthropic\Laravel\Events\WebhookReceived;
 use Anthropic\Laravel\Facades\Anthropic;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -47,7 +48,11 @@ class SyncClaudeRestrictions implements ShouldQueue
             return;
         }
 
-        $profile = Anthropic::userProfiles()->retrieve($event->data->id);
+        try {
+            $profile = Anthropic::userProfiles()->retrieve($event->data->id);
+        } catch (NotFoundException) {
+            return; // deleted since
+        }
 
         User::where('anthropic_profile_id', $profile->id)
             ->update(['claude_restricted' => $profile->enforcementStatus !== 'unrestricted']);

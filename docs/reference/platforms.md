@@ -25,7 +25,7 @@ To run Claude through Microsoft Foundry, Claude Platform on AWS, Amazon Bedrock 
         'region' => env('ANTHROPIC_AWS_REGION'),
     ],
     'bedrock-invoke' => [
-        'driver' => 'bedrock',                           // InvokeModel, for the ARN-versioned models
+        'driver' => 'bedrock',                           // InvokeModel, with models the driver above lacks
         'api_key' => env('AWS_BEARER_TOKEN_BEDROCK'),
         'region' => env('ANTHROPIC_AWS_REGION'),
     ],
@@ -103,9 +103,9 @@ It has to be a class name: `php artisan config:cache` can't store a closure. A `
 
 ## What each platform serves
 
-On Foundry a request's `model` is your deployment's name, and there's no Models API and no Message Batches, so `models()`, `batches()` and `Anthropic::batch()` fail there. On AWS every request carries the workspace, and user profile action URLs aren't served. On Google Cloud (Anthropic managed), `user_profiles` and `organizations/...` calls go to the organization's route on their own, and `withOptions(['workspace_id' => ...])` sends one call to another workspace.
+On Foundry a request's `model` is your deployment's name, and there's no Models API, Message Batches, Admin API or user profile endpoints, so `models()`, `batches()`, `Anthropic::batch()`, `organization()` and `userProfiles()` fail there; a deployment hosted on Azure refuses Skills and Files too. On AWS every request carries the workspace, and `createActionUrl()` throws: `userProfiles()->createEnrollmentUrl($id)` gives the customer's link. On Google Cloud (Anthropic managed), `user_profiles`, `compliance/...` and `organizations/...` calls go to the organization's route on their own, and `withOptions(['workspace_id' => ...])` sends one call to another workspace.
 
-Bedrock's model IDs carry the `anthropic.` prefix (`anthropic.claude-opus-5-5`, or an ARN-versioned one such as `global.anthropic.claude-opus-4-6-v1` on the `bedrock` driver). `bedrock-mantle` serves the Messages API without Batches, Models, Files or Skills, so `Anthropic::batch()` fails there. A `bedrock` connection never takes the top-level `api_version`, since its ARN-versioned models refuse the newer ones; set its own `api_version` for the Claude 4.7 and later models, which take `2026-10-21`. A `vertex` connection's `base_url` is Google's root with its `/v1` (`https://aiplatform.googleapis.com/v1`). The `bedrock` and `vertex` drivers serve Messages and token counting only. Those two and `bedrock-mantle` don't thread messages: the tool runner goes on without a thread there, and a thread of your own needs `continueUnthreaded: true`. `anthropic:doctor` skips its API check on every platform without a Models API (Foundry, both Bedrock drivers and Vertex).
+Bedrock's model IDs carry the `anthropic.` prefix (`anthropic.claude-opus-5-5`), with a routing prefix before it on the `bedrock` driver (`global.anthropic.claude-opus-5-6`), which also serves models `bedrock-mantle` doesn't, such as Claude Fable 5.2. `bedrock-mantle` serves the Messages API without Batches, Models, Files or Skills, so `Anthropic::batch()` fails there. A `bedrock` connection never takes the top-level `api_version`, since Claude 4.6 and earlier refuse the newer ones there; set its own `api_version` for later models, which take `2026-10-21`. A `vertex` connection's `base_url` is Google's root with its `/v1` (`https://aiplatform.googleapis.com/v1`), and its `region` is `global`, `us` or `eu` for any model after Claude Sonnet 4.6, since single regions stop there. The `bedrock` and `vertex` drivers serve Messages and token counting only. Those two and `bedrock-mantle` don't thread messages: the tool runner goes on without a thread there, and a thread of your own needs `continueUnthreaded: true`. `anthropic:doctor` skips its API check on every platform without a Models API (Foundry, both Bedrock drivers and Vertex).
 
 ```php
 $response = Anthropic::connection('azure')->messages()->create([

@@ -218,7 +218,8 @@ Service accounts are the identities that service account keys and workload ident
         'workspace_id' => null, // name a wrkspc_ ID when the rule covers more than one workspace
     ],
 
-    // your own machine, after `ant auth login --profile admin --scope "org:admin"`:
+    // your own machine, after `ant auth login --profile admin --scope "org:admin"` (a login without a workspace of its
+    // own still takes ANTHROPIC_WORKSPACE_ID from the environment, which these endpoints ignore):
     // 'org-admin' => ['profile' => 'admin', 'workspace_id' => null],
 ],
 ```
