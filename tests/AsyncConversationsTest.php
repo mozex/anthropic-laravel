@@ -390,8 +390,10 @@ test('the results are kept on the conversation\'s own database, and read from it
     $conversation = Conversation::on('tenant')->make()->forceFill(['mode' => Conversation::REPLAY, 'turn' => 0, 'state' => asyncConversation()->state]);
     $conversation->save();
     $conversation->runTools([RunTestSuite::class, WaitTool::class], 'Run the tests.');
-    // a replica that has nothing yet
-    DB::connection('tenant')->setReadPdo(new PDO('sqlite::memory:'));
+    // a replica that has the table, but none of its rows yet
+    $replica = new PDO('sqlite::memory:');
+    $replica->exec('create table "tenant_anthropic_conversation_results" ("id" integer primary key, "conversation_id" integer, "tool_use_id" varchar, "result" text, "created_at" datetime)');
+    DB::connection('tenant')->setReadPdo($replica);
     $conversation->finish('toolu_1', 'All passed.');
 
     expect(DB::connection('tenant')->table('anthropic_conversation_results')->useWritePdo()->count())->toBe(1)
