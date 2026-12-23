@@ -15,6 +15,7 @@ use Illuminate\Console\Command;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Str;
+use RuntimeException;
 
 class UsageCommand extends Command
 {
@@ -25,10 +26,11 @@ class UsageCommand extends Command
 
     protected $description = 'Sums the usage ledger\'s tokens by model, feature, connection, billable or day, or with --organization the organization\'s from the Admin API by model, workspace, API key, product or day.';
 
-    public function handle(AnthropicManager $manager): int
+    public function handle(): int
     {
-        if ($this->option('organization') === true) {
-            return $this->organization($manager);
+        // A subclass with a signature of its own may not have the option, and Artisan::call() gives any value for it.
+        if ($this->getDefinition()->hasOption('organization') && filter_var($this->option('organization'), FILTER_VALIDATE_BOOL)) {
+            return $this->organization();
         }
 
         if (! is_array(config('anthropic.ledger'))) {
@@ -66,8 +68,10 @@ class UsageCommand extends Command
 
         try {
             $rows = $query->get();
-        } catch (QueryException) {
-            $this->components->error('The anthropic_requests table isn\'t there: publish the migration (--tag=anthropic-migrations) and run php artisan migrate.');
+        } catch (QueryException $e) {
+            // the database's own message, without the query
+            $this->components->error('The anthropic_requests table couldn\'t be read: '.($e->getPrevious() ?? $e)->getMessage());
+            $this->components->info('If the table isn\'t there, publish the migration (--tag=anthropic-migrations) and run php artisan migrate.');
 
             return self::FAILURE;
         }
@@ -93,7 +97,7 @@ class UsageCommand extends Command
      * The organization's tokens from the Usage and Cost Analytics API, every request the organization sent and not
      * only this app's.
      */
-    private function organization(AnthropicManager $manager): int
+    private function organization(): int
     {
         $by = $this->option('by');
         $days = filter_var($this->option('days'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => OrganizationUsage::MAX_DAYS]]);
@@ -105,8 +109,8 @@ class UsageCommand extends Command
         }
 
         try {
-            $rows = OrganizationUsage::usage($manager->organization(), $days, $by);
-        } catch (ApiKeyIsMissing|ErrorException|TransporterException|UnserializableResponse $e) {
+            $rows = OrganizationUsage::usage($this->laravel->make(AnthropicManager::class)->organization(), $days, $by);
+        } catch (ApiKeyIsMissing|ErrorException|TransporterException|UnserializableResponse|RuntimeException $e) {
             $this->components->error($e->getMessage());
 
             return self::FAILURE;

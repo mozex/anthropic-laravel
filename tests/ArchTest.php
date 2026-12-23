@@ -59,6 +59,7 @@ arch('middleware')
         'Laravel\Telescope\Telescope',
         'Psr\Http\Message',
         'Anthropic\Laravel\Ledger\Attribution',
+        'Anthropic\Laravel\Ledger\Tokens',
         'Anthropic\Laravel\Budgets\Budget',
 
         // helpers...

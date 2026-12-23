@@ -728,7 +728,8 @@ class AnthropicManager extends MultipleInstanceManager
             return $this->keyed[$name];
         }
 
-        $settings = $this->defaultSettings();
+        // Never laravel/ai's URL, which comes with laravel/ai's key: this key is this package's own.
+        $settings = $this->settings(self::DEFAULT);
         $value = $settings[$key] ?? null;
 
         if (! is_string($value) || trim($value) === '') {

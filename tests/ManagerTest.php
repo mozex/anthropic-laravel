@@ -311,9 +311,9 @@ test('a config published before connections existed still works', function () {
         ->and(fn () => Anthropic::connection('support'))->toThrow(InvalidArgumentException::class);
 });
 
-test("an app with only laravel/ai's Anthropic key gets a client of its key and URL, and so do tenant and admin keys", function () {
+test("an app with only laravel/ai's Anthropic key gets a client of its key and URL, and so do tenant keys, but never the organization's own", function () {
     // composed: a gateway URL, so the test fails if laravel/ai's URL were ignored or given a second /v1
-    config(['anthropic.api_key' => null, 'anthropic.admin_key' => 'sk-ant-admin01-key', 'ai.providers.anthropic' => ['driver' => 'anthropic', 'key' => 'sk-ant-laravel-ai', 'url' => 'https://gateway.example.com/anthropic/v1']]);
+    config(['anthropic.api_key' => null, 'anthropic.admin_key' => 'sk-ant-admin01-key', 'anthropic.enterprise_key' => 'sk-ant-enterprise', 'anthropic.compliance_key' => 'sk-ant-compliance', 'ai.providers.anthropic' => ['driver' => 'anthropic', 'key' => 'sk-ant-laravel-ai', 'url' => 'https://gateway.example.com/anthropic/v1']]);
 
     $client = app(ClientContract::class);
 
@@ -321,7 +321,17 @@ test("an app with only laravel/ai's Anthropic key gets a client of its key and U
         ->and(managerBaseUri($client))->toBe('https://gateway.example.com/anthropic/v1/')
         ->and(managerBaseUri(Anthropic::withApiKey('sk-ant-tenant')))->toBe('https://gateway.example.com/anthropic/v1/')
         ->and(managerHeaders(Anthropic::withApiKey('sk-ant-tenant')))->toMatchArray(['x-api-key' => 'sk-ant-tenant'])
-        ->and(managerBaseUri(Anthropic::organization()))->toBe('https://gateway.example.com/anthropic/v1/');
+        // laravel/ai's URL comes with laravel/ai's key, and the admin key isn't that
+        ->and(managerBaseUri(Anthropic::organization()))->toBe('https://api.anthropic.com/v1/')
+        ->and(managerHeaders(Anthropic::organization()))->toMatchArray(['x-api-key' => 'sk-ant-admin01-key'])
+        ->and(managerBaseUri(Anthropic::enterprise()))->toBe('https://api.anthropic.com/v1/')
+        ->and(managerBaseUri(Anthropic::compliance()))->toBe('https://api.anthropic.com/v1/');
+
+    // this package's own base_url is where they go
+    config(['anthropic.base_url' => 'https://proxy.example.com']);
+    app(AnthropicManager::class)->forgetConnection();
+
+    expect(managerBaseUri(Anthropic::organization()))->toBe('https://proxy.example.com/v1/');
 });
 
 test("an empty ANTHROPIC_API_KEY line, as anthropic:install writes it, still takes laravel/ai's key", function () {
@@ -388,21 +398,27 @@ test('a fresh app registers the about entry and the forgetting listeners, and a 
 test('each connection\'s events carry its name, and its own middleware runs', function () {
     config([
         'anthropic.http.laravel_client' => true,
+        'anthropic.admin_key' => 'sk-ant-admin01-key',
         'anthropic.connections.support.middleware' => [fn (RequestInterface $request, Closure $next) => $next($request->withHeader('X-Support', 'yes'))],
     ]);
-    Http::fake(['api.anthropic.com/*' => Http::response(CreateResponse::fake()->toArray())]);
+    Http::fake([
+        'api.anthropic.com/v1/organizations/me' => Http::response(OrganizationResponse::fake()->toArray()),
+        'api.anthropic.com/*' => Http::response(CreateResponse::fake()->toArray()),
+    ]);
     $connections = new ArrayObject;
     Event::listen(fn (RequestSending $event) => $connections->append($event->connection));
 
     Anthropic::messages()->create(['model' => 'claude-opus-5-5']);
     Anthropic::connection('support')->messages()->create(['model' => 'claude-opus-5-5']);
 
-    expect($connections->getArrayCopy())->toBe(['default', 'support']);
+    Anthropic::organization()->retrieve();
+
+    expect($connections->getArrayCopy())->toBe(['default', 'support', 'organization']);
 
     Http::assertSent(fn (Request $request): bool => $request->hasHeader('X-Support', 'yes'));
     // the default connection's request went without it
     Http::assertSent(fn (Request $request): bool => ! $request->hasHeader('X-Support'));
-    Http::assertSentCount(2);
+    Http::assertSentCount(3);
 });
 
 test("the top-level middleware runs on the default connection, and an entry that isn't one throws", function () {

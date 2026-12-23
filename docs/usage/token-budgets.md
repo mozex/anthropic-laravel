@@ -59,6 +59,8 @@ Route::post('/chat', ChatController::class)->middleware('anthropic.budget:user,2
 
 Its arguments are the key, the tokens (a plain number, without the `_`), the window (`minute`, `hour` or `day`) and the count (`billed` or `rate`). `user` keys it by the signed-in user's ID, or by IP for a guest, `ip` by IP, and any other key is used as it is. Behind a load balancer, set up Laravel's trusted proxies, or every guest shares the proxy's IP and its budget.
 
+Put it after your auth middleware: `['auth:sanctum', 'anthropic.budget:user,200000,day']`. In front of it, a request with a token has no user yet, so `user` falls back to the IP, and everyone behind one office's address shares a budget.
+
 ## On a queued job
 
 ```php

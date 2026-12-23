@@ -123,6 +123,7 @@ class AskClaudeJob implements ShouldQueue
 | 429 at the monthly spend cap (`enforced_spend_limit_reached`) | fails, and `SpendCapReached` is dispatched |
 | Any other 429, a 529 overload, a 408, 409 or 5xx, or no answer | is released for `retry-after`, else until the rate limit resets, else a backoff from 10 seconds that doubles up to 10 minutes |
 | 400, 401, 402, 403, 404, 413 or 422 | fails: a retry gets the same answer |
+| A 503 with the code `workspace_created_incomplete` | fails: the workspace was made, and a retry would make another |
 
 A rate limit or an overload holds back every job with the same key until the wait is over, rather than letting each one hit the limit on its own. Rate limits are per model class, so pass one key for models that share a class (the default key is shared by every job). Anything else a job throws goes on as usual, which `$maxExceptions` stops. It doesn't count a release, so a call that times out on every run is sent, and may be billed, until `retryUntil()`: raise `request_timeout` for a model that thinks for long without sending anything, and keep `retryUntil()` short for such a job. The job needs `InteractsWithQueue`, which `Queueable` includes, and it turns the client's own retries off for its call, so the two don't wait on top of each other. Put `ThrottlesAnthropic` last in `middleware()`, so it sees the API's errors before a middleware like `ThrottlesExceptions` turns them into plain retries. On the `sync` queue, or a job run directly, there's nothing to release or fail later, so the error goes to the caller.
 

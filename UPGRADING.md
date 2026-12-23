@@ -82,6 +82,24 @@ The message of `RequestFailed` and of Laravel's `ConnectionFailed` has the URL w
 
 A stream that sends nothing for twice the request timeout throws a `TimeoutException`, so `ThrottlesAnthropic` releases the job as it does for any request without an answer. It used to throw a `RuntimeException`, which counted against `$maxExceptions`. A release doesn't, and each run may be billed, so a job whose model thinks in silence for longer than that needs a higher `request_timeout`, or a short `retryUntil()`.
 
+### organization(), enterprise() And compliance() Never Follow laravel/ai's URL
+
+**Likelihood Of Impact: Low**
+
+In an app that runs on laravel/ai's key, the clients with keys of their own (`admin_key`, `enterprise_key`, `compliance_key`) went to laravel/ai's `url` too, which could hand an organization's key to a gateway. They now go to the API, or to this package's `base_url` when you set one. If your gateway serves the Admin API, set `ANTHROPIC_BASE_URL`.
+
+### A Batch With Missing Results Fails Its Poll Job
+
+**Likelihood Of Impact: Low**
+
+The API sends no length with a batch's results, so a download cut off at the end of a line looked complete, and `then()` ran on part of the answers. The poll job now compares what it read with the batch's counts, and fails with a `RuntimeException`, which `catch()` gets, when some are missing. Under `Anthropic::fake()` nothing is compared, so your tests keep working.
+
+### Context Counts Every Iteration's Tokens
+
+**Likelihood Of Impact: Low**
+
+With `ANTHROPIC_CONTEXT=true`, `anthropic_input_tokens` and `anthropic_output_tokens` sum a call's `usage.iterations` (compaction, the advisor, a fallback), as the usage ledger does, where they held only the last answer's. They're higher for such a call and the same for any other.
+
 ### The Messages Resource Gains thread() And toolRunner()
 
 **Likelihood Of Impact: Low**

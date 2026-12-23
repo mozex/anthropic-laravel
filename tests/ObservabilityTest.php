@@ -6,8 +6,10 @@ use Anthropic\Contracts\ClientContract;
 use Anthropic\Exceptions\RateLimitException;
 use Anthropic\Laravel\Events\RequestSending;
 use Anthropic\Laravel\Events\ResponseReceived;
+use Anthropic\Laravel\Events\UsageRecorded;
 use Anthropic\Laravel\Facades\Anthropic;
 use Anthropic\Laravel\Middleware\Concerns\ReadsMessages;
+use Anthropic\Responses\Batches\BatchResponse;
 use Anthropic\Responses\Messages\CreateResponse;
 use GuzzleHttp\Promise\Create;
 use GuzzleHttp\Psr7\Request;
@@ -20,6 +22,7 @@ use Illuminate\Http\Client\Events\ResponseReceived as LaravelResponseReceived;
 use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Facade;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -255,6 +258,57 @@ test('a streamed answer is recorded without its body, and adds its request ID, a
         ->and(Context::get('anthropic_output_tokens'))->toBe(15);
 });
 
+test('Context counts the tokens of every iteration, streamed or not', function (Closure $send) {
+    config(['anthropic.context' => true]);
+    // composed: a compaction iteration and the answer's, in the shape of the compaction docs' usage.iterations
+    $usage = ['input_tokens' => 23000, 'output_tokens' => 1000, 'iterations' => [['type' => 'compaction', 'input_tokens' => 180000, 'output_tokens' => 3500], ['type' => 'message', 'input_tokens' => 23000, 'output_tokens' => 1000]]];
+    $response = CreateResponse::fake(['usage' => $usage])->toArray();
+    $stream = 'data: '.json_encode(['type' => 'message_start', 'message' => [...$response, 'content' => [], 'stop_reason' => null, 'usage' => ['input_tokens' => 23000, 'output_tokens' => 1]]])."\n\n"
+        .'data: '.json_encode(['type' => 'message_delta', 'delta' => ['stop_reason' => 'end_turn', 'stop_sequence' => null], 'usage' => $usage])."\n\n"
+        ."data: {\"type\":\"message_stop\"}\n\n";
+    Http::fake(['api.anthropic.com/*' => fn ($request) => ($request['stream'] ?? false) === true
+        ? Http::response($stream, 200, ['Content-Type' => 'text/event-stream'])
+        : Http::response($response)]);
+
+    $send();
+
+    expect(Context::get('anthropic_input_tokens'))->toBe(203000)
+        ->and(Context::get('anthropic_output_tokens'))->toBe(4500);
+})->with([
+    'an answer' => [fn () => Anthropic::messages()->create(observedRequest())],
+    'a stream' => [fn () => iterator_to_array(Anthropic::messages()->createStreamed(observedRequest()))],
+]);
+
+test('a count of 0 is in Context too', function () {
+    config(['anthropic.context' => true]);
+    Http::fake(['api.anthropic.com/*' => Http::response(CreateResponse::fake(['usage' => ['output_tokens' => 0]])->toArray())]);
+
+    Anthropic::messages()->create(observedRequest());
+
+    expect(Context::get('anthropic_input_tokens'))->toBe(10)
+        ->and(Context::get('anthropic_output_tokens'))->toBe(0);
+});
+
+test('a stream\'s tokens reach Context whatever its UsageRecorded listeners do, and before they run', function () {
+    config(['anthropic.context' => true]);
+    Exceptions::fake();
+    $seen = new ArrayObject;
+    Event::listen(function (UsageRecorded $usage) use ($seen) {
+        $seen->append(Context::get('anthropic_output_tokens'));
+
+        throw new RuntimeException('metrics are down');
+    });
+    $stream = file_get_contents(__DIR__.'/../vendor/mozex/anthropic-php/src/Testing/Responses/Fixtures/Messages/CreateStreamedResponseFixture.txt');
+    Http::fake(['api.anthropic.com/*' => Http::response($stream, 200, ['Content-Type' => 'text/event-stream'])]);
+
+    iterator_to_array(Anthropic::messages()->createStreamed(observedRequest()));
+
+    expect($seen->getArrayCopy())->toBe([15])
+        ->and(Context::get('anthropic_input_tokens'))->toBe(14)
+        ->and(Context::get('anthropic_output_tokens'))->toBe(15);
+    Exceptions::assertReported(RuntimeException::class);
+});
+
 test('telescope purges a JSON answer over 64 KB', function () {
     config(['anthropic.http.telescope' => true]);
     Telescope::startRecording(false);
@@ -332,9 +386,12 @@ test('an upload is never read for the redacted copy', function () {
         ->and($copy->getBody())->toBe($upload);
 });
 
-test('no event carries an MCP server\'s authorization token', function () {
+test('no event carries an MCP server\'s authorization token, a batch\'s included', function () {
     config(['anthropic.http.laravel_events' => true]);
-    Http::fake(['api.anthropic.com/*' => Http::response(CreateResponse::fake()->toArray())]);
+    Http::fake([
+        'api.anthropic.com/v1/messages/batches' => Http::response(BatchResponse::fake()->toArray()),
+        'api.anthropic.com/*' => Http::response(CreateResponse::fake()->toArray()),
+    ]);
     $sent = new ArrayObject;
     Event::listen(fn (RequestSending $event) => $sent->append($event->body));
     Event::listen(fn (LaravelRequestSending $event) => $sent->append($event->request->data()));
@@ -347,6 +404,14 @@ test('no event carries an MCP server\'s authorization token', function () {
 
     // the request that went out still carried it
     Http::assertSent(fn ($request): bool => $request['mcp_servers'][0]['authorization_token'] === 'YOUR_TOKEN');
+
+    Anthropic::batches()->create(['requests' => [['custom_id' => 'request-1', 'params' => observedMcpRequest()]]]);
+
+    expect($sent)->toHaveCount(4)
+        ->and($sent[2]['requests'][0]['params']['mcp_servers'][0]['authorization_token'])->toBe('********')
+        ->and($sent[3]['requests'][0]['params']['mcp_servers'][0]['authorization_token'])->toBe('********');
+
+    Http::assertSent(fn ($request): bool => ($request['requests'][0]['params']['mcp_servers'][0]['authorization_token'] ?? null) === 'YOUR_TOKEN');
 });
 
 test('no recorder keeps the credential an answer carries, and the caller still gets it', function (string $path, array $answer, string $field, string $secret) {

@@ -37,9 +37,6 @@ class AnthropicRequest extends Model
      */
     public static function rowFrom(UsageRecorded $usage): array
     {
-        $iterations = array_values(array_filter(is_array($usage->usage['iterations'] ?? null) ? $usage->usage['iterations'] : [], is_array(...)));
-        $counted = $iterations === [] ? [$usage->usage] : $iterations;
-        $count = fn (string $key): int => array_sum(array_map(fn (array $counts): int => is_int($counts[$key] ?? null) ? $counts[$key] : 0, $counted));
         $text = fn (string $key): ?string => is_string($usage->usage[$key] ?? null) ? $usage->usage[$key] : null;
         $serverTools = $usage->usage['server_tool_use'] ?? null;
 
@@ -49,10 +46,10 @@ class AnthropicRequest extends Model
             'request_id' => $usage->requestId,
             'batch_id' => $usage->batchId,
             'custom_id' => $usage->customId,
-            'input_tokens' => $count('input_tokens'),
-            'output_tokens' => $count('output_tokens'),
-            'cache_read_input_tokens' => $count('cache_read_input_tokens'),
-            'cache_creation_input_tokens' => $count('cache_creation_input_tokens'),
+            'input_tokens' => Tokens::of($usage->usage, 'input_tokens'),
+            'output_tokens' => Tokens::of($usage->usage, 'output_tokens'),
+            'cache_read_input_tokens' => Tokens::of($usage->usage, 'cache_read_input_tokens'),
+            'cache_creation_input_tokens' => Tokens::of($usage->usage, 'cache_creation_input_tokens'),
             'server_tool_use' => is_array($serverTools) ? json_encode($serverTools) : null,
             'usage' => json_encode($usage->usage),
             'service_tier' => $text('service_tier'),

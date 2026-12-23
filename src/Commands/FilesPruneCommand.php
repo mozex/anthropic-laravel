@@ -12,6 +12,7 @@ use Anthropic\Laravel\AnthropicManager;
 use Illuminate\Console\Command;
 use Illuminate\Console\ConfirmableTrait;
 use Illuminate\Support\Facades\Date;
+use RuntimeException;
 use Throwable;
 
 /**
@@ -66,7 +67,7 @@ class FilesPruneCommand extends Command
                     $old[] = [$file->id, $file->filename, $file->createdAt];
                 }
             }
-        } catch (ErrorException|TransporterException $e) {
+        } catch (ErrorException|TransporterException|RuntimeException $e) {
             $this->components->error($e->getMessage());
 
             return self::FAILURE;

@@ -272,7 +272,7 @@ it('stores the answers of a batch', function () {
 });
 ```
 
-`assertBatched()` checks a batch was created, through `batch()` or `batches()->create()`, and takes a count too (`assertBatched(2)`); `assertNotBatched()` is its opposite. A first poll that finds the batch still `in_progress` throws on the `sync` queue, so queue an ended batch for it.
+`assertBatched()` checks a batch was created, through `batch()` or `batches()->create()`, and takes a count too (`assertBatched(2)`); `assertNotBatched()` is its opposite. A first poll that finds the batch still `in_progress` throws on the `sync` queue, so queue an ended batch for it. The fake also lets a batch go out on `sync`, where the real client throws a `LogicException` before it sends anything. A passing test doesn't tell you that production has a queue with a worker, so check `QUEUE_CONNECTION` there.
 
 To test only that the batch was sent, use `Queue::fake()`: the poll job is then pushed, not run, and `Queue::assertPushed(\Anthropic\Laravel\Batches\PollBatch::class)` sees it. `Event::fake([BatchResultReceived::class])` with the sync setup above lets you assert on each result's event.
 

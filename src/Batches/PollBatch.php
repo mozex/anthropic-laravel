@@ -14,6 +14,7 @@ use Anthropic\Laravel\Events\BatchEnded;
 use Anthropic\Laravel\Events\BatchResultReceived;
 use Anthropic\Laravel\Events\UsageRecorded;
 use Anthropic\Laravel\Ledger\AnthropicRequest;
+use Anthropic\Testing\ClientFake;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Contracts\Queue\ShouldBeUnique;
@@ -24,6 +25,7 @@ use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Date;
 use Laravel\SerializableClosure\SerializableClosure;
 use LogicException;
+use RuntimeException;
 use Throwable;
 
 /**
@@ -126,23 +128,29 @@ class PollBatch implements ShouldBeUnique, ShouldQueue
 
         // With the ledger on, the results' rows go in with a few inserts, not a queued job each.
         $ledger = config('anthropic.ledger.enabled') === true;
+        $earlier = null;
         $rows = [];
+        $read = 0;
         // Each budget is charged once for all the results, not a cache write each.
         $budgets = Budget::all($this->attribution['budgets'] ?? []);
         $spent = array_fill(0, count($budgets), 0);
 
-        // Charged for what was read even when a listener throws partway: the API billed it.
+        if ($ledger) {
+            try {
+                // An earlier run, killed partway or retried after it failed, may have written rows this one replaces.
+                $earlier = AnthropicRequest::query()->useWritePdo()->where('batch_id', $this->messageBatchId)->max('id');
+            } catch (Throwable $e) {
+                report($e);
+                $ledger = false;
+            }
+        }
+
+        // Written and charged for what was read even when a listener throws partway: the API billed it.
         try {
             foreach ($results ?? [] as $individual) {
-                $events->dispatch(new BatchResultReceived($this->anthropicConnection, $this->messageBatchId, $individual->customId, $individual->result->toArray()));
-
+                $read++;
                 $message = $individual->result->message;
-
-                if ($message === null) {
-                    continue;
-                }
-
-                $usage = new UsageRecorded(
+                $usage = $message === null ? null : new UsageRecorded(
                     connection: $this->anthropicConnection,
                     model: $message->model,
                     requestId: null,
@@ -158,30 +166,47 @@ class PollBatch implements ShouldBeUnique, ShouldQueue
                     at: Date::now()->getTimestamp(),
                     budgets: $this->attribution['budgets'] ?? [],
                 );
-                $events->dispatch($usage);
 
-                foreach ($budgets as $index => $budget) {
-                    $spent[$index] += $budget->tokensOf($message->usage);
-                }
+                // Counted before its events, so the result a listener throws on is counted too.
+                if ($message !== null && $usage !== null) {
+                    foreach ($budgets as $index => $budget) {
+                        $spent[$index] += $budget->tokensOf($message->usage);
+                    }
 
-                if ($ledger) {
-                    $rows[] = AnthropicRequest::rowFrom($usage);
+                    if ($ledger) {
+                        $rows[] = AnthropicRequest::rowFrom($usage);
+                    }
                 }
 
                 // 100 rows keep an insert's bound parameters under SQL Server's 2,100.
                 if (count($rows) === 100) {
-                    $ledger = self::insert($rows);
+                    $ledger = $this->insert($rows, $earlier);
                     $rows = [];
                 }
-            }
 
-            if ($ledger && $rows !== []) {
-                self::insert($rows);
+                $events->dispatch(new BatchResultReceived($this->anthropicConnection, $this->messageBatchId, $individual->customId, $individual->result->toArray()));
+
+                if ($usage !== null) {
+                    $events->dispatch($usage);
+                }
             }
         } finally {
+            if ($ledger && $rows !== []) {
+                $this->insert($rows, $earlier);
+            }
+
             foreach ($budgets as $index => $budget) {
                 $budget->chargeQuietly($spent[$index]);
             }
+        }
+
+        // The API sends no length with the results, so a download cut off at the end of a line looks complete. A fake's
+        // counts are its fixture's, whatever results a test gives it.
+        $counts = $batch->requestCounts;
+        $counted = $counts->succeeded + $counts->errored + $counts->canceled + $counts->expired;
+
+        if ($results !== null && $read < $counted && ! $client->client() instanceof ClientFake) {
+            throw new RuntimeException("The results of the batch [{$this->messageBatchId}] were cut off: {$read} of {$counted} came.");
         }
 
         $events->dispatch(new BatchEnded($this->anthropicConnection, $this->messageBatchId, $batch->toArray()));
@@ -239,14 +264,24 @@ class PollBatch implements ShouldBeUnique, ShouldQueue
     }
 
     /**
-     * Writes ledger rows, best effort: a failed insert is reported and ends the ledger's part, never the batch's.
+     * Writes ledger rows, best effort: a failed insert is reported and ends the ledger's part, never the batch's. Each
+     * one replaces its own rows of an earlier run (those up to the ID `$earlier`) once the new ones are in, so a run
+     * that stops partway loses none.
      *
      * @param  list<array<string, mixed>>  $rows
      */
-    private static function insert(array $rows): bool
+    private function insert(array $rows, mixed $earlier): bool
     {
         try {
             AnthropicRequest::query()->insert($rows);
+
+            if ($earlier !== null) {
+                AnthropicRequest::query()
+                    ->where('batch_id', $this->messageBatchId)
+                    ->where('id', '<=', $earlier)
+                    ->whereIn('custom_id', array_column($rows, 'custom_id'))
+                    ->delete();
+            }
 
             return true;
         } catch (Throwable $e) {

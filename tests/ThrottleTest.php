@@ -153,6 +153,8 @@ test('an error the API won\'t take on a retry fails the job', function (Throwabl
     'a bad request' => [fn () => BadRequestException::fake()],
     'a refused key' => [fn () => AuthenticationException::fake()],
     'a missing model' => [fn () => NotFoundException::fake()],
+    // a 503, but the create it answers was carried out
+    'a workspace that was created' => [fn () => InternalServerException::fake(['details' => ['error_code' => 'workspace_created_incomplete', 'workspace_id' => 'wrkspc_01JwQvzr7rXLA5AGx3HKfFUJ']], status: 503)],
 ]);
 
 test('a token exchange the endpoint may answer next time releases the job, one it refused is thrown', function () {

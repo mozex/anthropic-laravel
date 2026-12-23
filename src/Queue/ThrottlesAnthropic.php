@@ -184,6 +184,10 @@ class ThrottlesAnthropic
      */
     private static function retryable(Throwable $e): bool
     {
+        if (self::wasCarriedOut($e)) {
+            return false;
+        }
+
         return $e instanceof ConnectionException || $e instanceof RateLimitException || $e instanceof OverloadedException
             || $e instanceof InternalServerException || $e instanceof ApiTimeoutException || $e instanceof ConflictException
             || ($e instanceof ErrorException && $e->getStatusCode() === 408)
@@ -191,11 +195,19 @@ class ThrottlesAnthropic
     }
 
     /**
-     * The 4xx a retry gets again: 400, 401, 402, 403, 404, 413 and 422.
+     * A 503 whose code says the API acted all the same: another run of the job would make another workspace.
+     */
+    private static function wasCarriedOut(Throwable $e): bool
+    {
+        return $e instanceof ErrorException && $e->getErrorCode() === 'workspace_created_incomplete';
+    }
+
+    /**
+     * The 4xx a retry gets again (400, 401, 402, 403, 404, 413 and 422), and the error of a request that was carried out.
      */
     private static function permanent(Throwable $e): bool
     {
-        return $e instanceof BadRequestException || $e instanceof AuthenticationException || $e instanceof BillingException
+        return self::wasCarriedOut($e) || $e instanceof BadRequestException || $e instanceof AuthenticationException || $e instanceof BillingException
             || $e instanceof PermissionDeniedException || $e instanceof NotFoundException || $e instanceof RequestTooLargeException
             || $e instanceof UnprocessableEntityException;
     }

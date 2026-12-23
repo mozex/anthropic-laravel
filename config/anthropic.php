@@ -83,7 +83,8 @@ return [
     | endpoints, through `Anthropic::organization()`: its members,
     | workspaces, invites, API keys, rate limits, encryption keys and
     | compliance settings, and its usage and cost. Only an admin can
-    | create one, in the Console. It authenticates nothing else.
+    | create one, in the Console. It authenticates nothing else, and goes
+    | to `base_url` when you set one, never to laravel/ai's URL.
     */
 
     'admin_key' => env('ANTHROPIC_ADMIN_KEY'),
@@ -197,11 +198,10 @@ return [
     | Context
     |--------------------------------------------------------------------------
     |
-    | Adds each answer's request ID (`anthropic_request_ids`) and a
-    | non-streamed answer's token counts (`anthropic_input_tokens`,
-    | `anthropic_output_tokens`) to Laravel's Context, so every log line and
-    | queued job after a call carries them. It changes your log output, so
-    | it's off by default.
+    | Adds each answer's request ID (`anthropic_request_ids`) and token counts
+    | (`anthropic_input_tokens`, `anthropic_output_tokens`; a stream's once it
+    | ends) to Laravel's Context, so every log line and queued job after a
+    | call carries them. It changes your log output, so it's off by default.
     */
 
     'context' => (bool) env('ANTHROPIC_CONTEXT', false),

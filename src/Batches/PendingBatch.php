@@ -72,8 +72,8 @@ class PendingBatch
 
     /**
      * Runs when polling fails for good, with what it threw: an error the API won't recover from (a 404 for a deleted
-     * batch, a refused key), a `then()` callback that threw, or the job timing out or losing the connection while it
-     * reads the results, by when some `BatchResultReceived` events already went out.
+     * batch, a refused key), a `then()` callback that threw, or the job timing out, losing the connection or getting
+     * fewer results than the batch counted, by when some `BatchResultReceived` events already went out.
      *
      * @param  callable(Throwable): mixed  $callback
      */

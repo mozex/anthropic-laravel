@@ -87,7 +87,9 @@ class UsageDigest extends Notification
             $mail->line("{$model}: ".number_format($tokens).' tokens, $'.OrganizationUsage::dollars($this->cost[$model]['micro_cents'] ?? 0));
         }
 
-        return $mail->line('These are whole UTC days that ended at least 24 hours ago, since the data can be a day late. The figures can still change later.');
+        $window = $this->from === $this->to ? 'This is a whole UTC day' : 'These are whole UTC days';
+
+        return $mail->line("{$window} that ended at least 24 hours ago, since the data can be a day late. The figures can still change later.");
     }
 
     /**

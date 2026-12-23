@@ -16,10 +16,10 @@ use Illuminate\Support\Testing\Fakes\Fake;
 use Throwable;
 
 /**
- * The client's stream completion handler: once a stream ends or is dropped, it charges what the stream used to the
- * enforced token budgets and dispatches `UsageRecorded` with it, and with `anthropic.context` adds its tokens to
- * Context, as the middleware does for a non-streamed answer. A stream that read nothing records nothing, and a failure
- * to record never reaches the stream's reader.
+ * The client's stream completion handler: once a stream ends or is dropped, it adds its tokens to Context with
+ * `anthropic.context`, as the middleware does for a non-streamed answer, charges what the stream used to the enforced
+ * token budgets and dispatches `UsageRecorded` with it. A stream that read nothing records nothing, and a failure to
+ * record never reaches the stream's reader.
  *
  * @internal
  */
@@ -46,6 +46,16 @@ class RecordsStreamUsage
             return;
         }
 
+        // Before the event, as a non-streamed answer's are, and apart from it, so a listener that throws or a queue that's
+        // down can't leave them out.
+        if ($this->context !== null) {
+            try {
+                Tokens::addTo(($this->context)(), $usage);
+            } catch (Throwable $e) {
+                report($e);
+            }
+        }
+
         try {
             $events = ($this->events)();
             $attribution = Attribution::current();
@@ -57,16 +67,6 @@ class RecordsStreamUsage
 
                 if ($listening) {
                     $events->dispatch($recorded);
-                }
-            }
-
-            if ($this->context !== null) {
-                $context = ($this->context)();
-
-                foreach (['input_tokens' => 'anthropic_input_tokens', 'output_tokens' => 'anthropic_output_tokens'] as $field => $key) {
-                    if (is_int($usage[$field] ?? null)) {
-                        $context->increment($key, $usage[$field]);
-                    }
                 }
             }
         } catch (Throwable $e) {

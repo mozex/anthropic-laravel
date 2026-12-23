@@ -174,6 +174,26 @@ test('the sync queue, which can\'t poll again, says so instead of stopping', fun
     expect(Cache::get('batch'))->toContain('msgbatch_04Rka1yCsMLGPnR7kfPdgR8x');
 });
 
+test('results cut off at the end of a line fail the poll job, since the API sends no length to tell by', function (int $succeeded, bool $complete) {
+    config(['anthropic.http.laravel_client' => true]);
+    Event::fake([BatchResultReceived::class, BatchEnded::class]);
+    // composed: the fixture's batch and its two results, counted as two, then as three, beside a count the API might add
+    Http::fake([
+        '*/results' => Http::response(file_get_contents(__DIR__.'/../vendor/mozex/anthropic-php/src/Testing/Responses/Fixtures/Batches/BatchResultResponseFixture.jsonl'), 200, ['Content-Type' => 'application/x-jsonl']),
+        '*' => Http::response(BatchResponse::fake(['request_counts' => ['processing' => 0, 'succeeded' => $succeeded, 'errored' => 1, 'canceled' => 0, 'expired' => 0, 'total' => $succeeded + 1]])->toArray()),
+    ]);
+    $job = (new PollBatch('msgbatch_04Rka1yCsMLGPnR7kfPdgR8x', 'default', 60, now()->addDay()->getTimestamp(), [static fn () => Cache::put('batch', 'then')]))->withFakeQueueInteractions();
+    $handle = fn () => $job->handle(app(AnthropicManager::class), app('events'));
+
+    $complete
+        ? $handle()
+        : expect($handle)->toThrow(RuntimeException::class, 'The results of the batch [msgbatch_04Rka1yCsMLGPnR7kfPdgR8x] were cut off: 2 of 3 came.');
+
+    expect(Cache::get('batch'))->toBe($complete ? 'then' : null);
+    Event::assertDispatchedTimes(BatchResultReceived::class, 2);
+    Event::assertDispatchedTimes(BatchEnded::class, $complete ? 1 : 0);
+})->with(['all there' => [1, true], 'one missing' => [2, false]]);
+
 test('one poll job per batch', function () {
     Queue::fake();
     // the API answering twice with one batch, as a retried create could

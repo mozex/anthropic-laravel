@@ -7,7 +7,11 @@ namespace Anthropic\Laravel\Support;
 use Anthropic\Contracts\Resources\OrganizationContract;
 use Anthropic\Responses\Organization\AnalyticsGroup;
 use Carbon\CarbonInterface;
+use ErrorException;
+use Generator;
 use Illuminate\Support\Facades\Date;
+use RuntimeException;
+use TypeError;
 
 /**
  * The organization's usage and cost from the Usage and Cost Analytics API, summed by one dimension over the last days,
@@ -42,7 +46,7 @@ class OrganizationUsage
     {
         $sums = [];
 
-        foreach ($organization->analytics()->usage()->iterate(self::parameters($days, $by, $now)) as $row) {
+        foreach (self::rows($organization->analytics()->usage()->iterate(self::parameters($days, $by, $now))) as $row) {
             $key = self::key($row->group, $row->startingAt, $by);
             $sums[$key] ??= ['requests' => 0, 'input' => 0, 'output' => 0, 'cache_read' => 0, 'cache_write' => 0];
             $sums[$key]['requests'] += $row->usage->requests ?? 0;
@@ -65,7 +69,7 @@ class OrganizationUsage
     {
         $sums = [];
 
-        foreach ($organization->analytics()->cost()->iterate(self::parameters($days, $by, $now)) as $row) {
+        foreach (self::rows($organization->analytics()->cost()->iterate(self::parameters($days, $by, $now))) as $row) {
             $key = self::key($row->group, $row->startingAt, $by);
             $sums[$key] ??= ['requests' => 0, 'micro_cents' => 0];
             $sums[$key]['requests'] += $row->cost->requests ?? 0;
@@ -105,17 +109,38 @@ class OrganizationUsage
         ];
     }
 
+    /**
+     * The rows as they come, and one exception for an answer that isn't the API's (a gateway's own JSON, say), where PHP
+     * would otherwise throw whatever its shape breaks first.
+     *
+     * @template TRow
+     *
+     * @param  iterable<TRow>  $rows
+     * @return Generator<int, TRow>
+     */
+    private static function rows(iterable $rows): Generator
+    {
+        try {
+            foreach ($rows as $row) {
+                yield $row;
+            }
+        } catch (ErrorException|TypeError $e) {
+            throw new RuntimeException("The answer isn't one of the Usage and Cost Analytics API's: {$e->getMessage()}", previous: $e);
+        }
+    }
+
+    /**
+     * What a row is summed under. Usage of no model reads `no-model` in rows from before November 2026, null since.
+     */
     private static function key(AnalyticsGroup $group, string $startingAt, string $by): string
     {
-        $value = match ($by) {
+        return match ($by) {
             'day' => substr($startingAt, 0, 10),
-            'workspace' => $group->workspaceId,
-            'api_key' => $group->apiKeyId,
-            'product' => $group->product,
-            default => $group->model,
+            'workspace' => $group->workspaceId ?? 'no workspace',
+            'api_key' => $group->apiKeyId ?? 'no API key',
+            'product' => $group->product ?? 'no product',
+            default => $group->model === null || $group->model === 'no-model' ? 'no model' : $group->model,
         };
-
-        return $value ?? '-';
     }
 
     /**

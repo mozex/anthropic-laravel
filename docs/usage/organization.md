@@ -20,7 +20,9 @@ $organization->name; // 'Organization Name'
 $developers = Anthropic::organization()->users()->list(['roles' => ['developer']]);
 ```
 
-The admin key goes only with these calls, and the default connection's `workspace_id` never goes with them, since the key belongs to the organization. Without `admin_key`, `Anthropic::organization()` throws and names the variable to set.
+The admin key goes only with these calls, and the default connection's `workspace_id` never goes with them, since the key belongs to the organization. They go where the default connection goes: with a `base_url` set, the admin key reaches that proxy or gateway too. laravel/ai's URL is never used for them. Without `admin_key`, `Anthropic::organization()` throws and names the variable to set.
+
+The package's [events](../reference/configuration.md#events) and its Telescope entries hold these answers whole, members' emails and names and the keys' hints included. Think of who reads them before you store or forward them.
 
 ## Offboarding a member
 
@@ -63,38 +65,68 @@ class RemoveFromClaudeOrganization implements ShouldQueue
 
 Keep both checks when you adapt it. The API's email filter ignores case and matches variants of an address, and a filter that's `null` or an empty list isn't sent, so the answer holds members you didn't ask for.
 
-The API can't remove a member with the admin role: the call fails, and the job with it, so change their role in the Console first. Someone's personal keys stop working when they're removed. Workspace keys keep working, whoever created them, so deactivate the ones they knew with `apiKeys()->update($id, ['status' => 'inactive'])`.
+The API can't remove a member with the admin role, nor anyone whose membership your identity provider manages (SCIM): the call fails, and the job with it. Change an admin's role in the Console first. Someone's personal keys stop working when they're removed. Workspace keys keep working, whoever created them, so deactivate the ones they knew with `apiKeys()->update($id, ['status' => 'inactive'])`.
 
 Invites work the same way: `invites()->create(['email' => ..., 'role' => 'developer'])` when someone joins, `invites()->delete($id)` for one still pending. Someone who never accepted theirs isn't a member yet, so the listener above doesn't find them: delete the invite instead.
 
 ## A workspace per team
 
-An organization has at most 100 workspaces by default (archived ones don't count), so this suits a handful of teams, not one per customer: for that, see [User Profiles](./user-profiles.md). A queued job gives a team a workspace of its own and keeps its ID in a nullable `anthropic_workspace_id` column. `ShouldQueueAfterCommit` waits for the transaction that created the team, so the worker finds it:
+A workspace separates your own teams, with members, keys and limits of its own. An organization has at most 1,000 by default (the Default Workspace and archived ones don't count), and archiving one can't be undone, so don't make one per customer: for that, see [User Profiles](./user-profiles.md). A queued job gives a team a workspace of its own and keeps its ID in a nullable `anthropic_workspace_id` column. `ShouldQueueAfterCommit` waits for the transaction that created the team, so the worker finds it:
 
 ```php
+use Anthropic\Exceptions\InternalServerException;
 use Anthropic\Laravel\Facades\Anthropic;
+use Anthropic\Responses\Organization\WorkspaceResponse;
+use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Contracts\Queue\ShouldQueueAfterCommit;
 use Illuminate\Foundation\Queue\Queueable;
+use Illuminate\Support\LazyCollection;
 
-class CreateTeamWorkspace implements ShouldQueueAfterCommit
+class CreateTeamWorkspace implements ShouldBeUnique, ShouldQueueAfterCommit
 {
     use Queueable;
 
     public function __construct(public Team $team) {}
 
+    public function uniqueId(): string
+    {
+        return (string) $this->team->id;
+    }
+
     public function handle(): void
     {
-        // a job run twice skips a team that has one
         if ($this->team->anthropic_workspace_id !== null) {
             return;
         }
 
-        $workspace = Anthropic::organization()->workspaces()->create(['name' => $this->team->name]);
+        $workspaces = Anthropic::organization()->workspaces();
+        // staging has a team 1 too, and the organization is one
+        $tag = app()->environment().'-'.$this->team->id;
 
-        $this->team->forceFill(['anthropic_workspace_id' => $workspace->id])->save();
+        // an earlier try may have made the workspace and lost the answer
+        $id = LazyCollection::make(fn () => $workspaces->iterate(['limit' => 1000]))
+            ->first(fn (WorkspaceResponse $workspace): bool => ($workspace->tags['team'] ?? null) === $tag)?->id;
+
+        try {
+            $id ??= $workspaces->create(['name' => $this->team->name, 'tags' => ['team' => $tag]])->id;
+        } catch (InternalServerException $e) {
+            if ($e->getErrorCode() !== 'workspace_created_incomplete') {
+                throw $e;
+            }
+
+            // made, though not all as asked, so keep it: the message says what to do with it
+            report($e);
+            $id = $e->getErrorDetails()['workspace_id'];
+        }
+
+        $this->team->forceFill(['anthropic_workspace_id' => $id])->save();
     }
 }
 ```
+
+Nothing ties a second `create()` to the first, so the job looks for its own tag before it makes a workspace, and `ShouldBeUnique` keeps two workers from making one each. With `ANTHROPIC_MAX_RETRIES` set, the client itself sends a create that timed out again. Turn that off for this call with `Anthropic::connection('admin')->withOptions(['max_retries' => 0])->organization()`, on a connection that holds the admin key, like the one under [Customer-managed keys](#customer-managed-keys).
+
+A 503 with the error code `workspace_created_incomplete` means the workspace exists but isn't quite as you asked. It may lack the tag, so the job keeps the ID from the error rather than try again. Neither the client nor [`ThrottlesAnthropic`](../reference/error-handling.md#retrying-failed-jobs) sends such a create twice.
 
 Once the job has stored the ID, the members and rate-limit calls take it first:
 
@@ -198,7 +230,7 @@ foreach ($rows as $row) {
 }
 ```
 
-The figures usually lag the usage by about 4 hours (up to a day) and can change later, so the commands, which read up to the current hour, run low on the last hours. `--by=day` covers the same whole UTC hours as the other views, so its first and last days are partial. The older `usageReport()` and `costReport()` calls still work, but the analytics API replaces them.
+The figures usually lag the usage by about 4 hours (up to a day) and can change later, so the commands, which read up to the current hour, run low on the last hours. `--by=day` covers the same whole UTC hours as the other views, so its first and last days are partial. Usage that has no model, such as code execution, is summed under `no model`, and the other views have `no workspace`, `no API key` and `no product`. Requests a Priority Tier commitment covers count as tokens but add no token cost, and the commitment's own fee isn't in the data. The older `usageReport()` and `costReport()` calls still work, but the analytics API replaces them.
 
 ## Service accounts
 
@@ -241,7 +273,7 @@ $accounts->workspaces()->add($deployer->id, [
 ]);
 ```
 
-A name is lowercase letters, digits and hyphens. `$accounts->archive($id)` stops every key the account holds, and it's a 400 while a federation rule still targets the account: archive the rule first. Under `Anthropic::fake()`, these calls are recorded on the `org-admin` connection, which has to be in the config.
+A name is lowercase letters, digits and hyphens. `$accounts->archive($id)` stops every key the account holds, and it's a 400 while a federation rule still targets the account: archive the rule first. After a 403 with the error code `api_key_requester_unconfirmed`, some of its keys still work, so send it again. Under `Anthropic::fake()`, these calls are recorded on the `org-admin` connection, which has to be in the config.
 
 Federation issuers and rules take the same `org:admin` token, through the same connection: `federation()->issuers()`, `federation()->rules()`, and `rules()->workspaces()` for the workspaces a rule mints tokens in. Through the API you can only create or change rules scoped `workspace:developer` or `workspace:inference`, and can't change the issuer behind an `org:admin` rule: those take the Console. Archive a rule before the issuer or the service account it uses.
 
@@ -321,7 +353,7 @@ $employee = Employee::factory()->create(['email' => 'jane@example.com']);
 $fake->assertSentOn('organization', Users::class, 2);
 ```
 
-Calls through `Anthropic::connection('admin')` are recorded on `admin`. A faked `validate()` answers the API reference's example, `failure`, unless you queue `ExternalKeyValidationResponse::fake(['status' => 'success', 'error' => null])`.
+Calls through `Anthropic::connection('admin')` are recorded on `admin`. A faked `validate()` answers the API reference's example, `failure`, unless you queue `ExternalKeyValidationResponse::fake(['status' => 'success', 'error' => null])`, and a faked service account is an archived `admin`.
 
 ---
 

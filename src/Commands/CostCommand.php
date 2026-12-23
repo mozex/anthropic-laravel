@@ -12,6 +12,7 @@ use Anthropic\Laravel\Exceptions\ApiKeyIsMissing;
 use Anthropic\Laravel\Support\OrganizationUsage;
 use Illuminate\Console\Command;
 use Illuminate\Support\Str;
+use RuntimeException;
 
 class CostCommand extends Command
 {
@@ -34,7 +35,7 @@ class CostCommand extends Command
 
         try {
             $rows = OrganizationUsage::cost($manager->organization(), $days, $by);
-        } catch (ApiKeyIsMissing|ErrorException|TransporterException|UnserializableResponse $e) {
+        } catch (ApiKeyIsMissing|ErrorException|TransporterException|UnserializableResponse|RuntimeException $e) {
             $this->components->error($e->getMessage());
 
             return self::FAILURE;

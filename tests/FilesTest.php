@@ -254,6 +254,17 @@ test('anthropic:files:prune refuses days so many that the date they reach back t
     Anthropic::assertNotSent(Files::class);
 })->with(['0', '36501', '1000000000000000']);
 
+test('anthropic:files:prune ends in one error, and deletes nothing, when the list can\'t be walked to its end', function () {
+    // composed: a page that says there's more and gives no cursor
+    Anthropic::fake([FileListResponse::fake(['data' => [['created_at' => '2025-01-01T00:00:00Z']], 'has_more' => true, 'last_id' => null, 'next_page' => null])]);
+
+    $this->artisan('anthropic:files:prune', ['--days' => 30, '--force' => true])
+        ->expectsOutputToContain('gives no new cursor')
+        ->assertFailed();
+
+    Anthropic::assertNotSent(Files::class, fn (string $method): bool => $method === 'delete');
+});
+
 test('anthropic:files:prune keeps a file whose date it can\'t read, names it, and fails', function () {
     // composed: a date that isn't one, on a file listed before an old one
     $pages = [

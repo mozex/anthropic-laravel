@@ -5,14 +5,19 @@ declare(strict_types=1);
 use Anthropic\Laravel\AnthropicManager;
 use Anthropic\Laravel\AnthropicServiceProvider;
 use Anthropic\Laravel\Batches\PollBatch;
+use Anthropic\Laravel\Commands\UsageCommand;
+use Anthropic\Laravel\Events\BatchEnded;
+use Anthropic\Laravel\Events\BatchResultReceived;
 use Anthropic\Laravel\Events\ResponseReceived;
 use Anthropic\Laravel\Events\UsageRecorded;
 use Anthropic\Laravel\Facades\Anthropic;
 use Anthropic\Laravel\Ledger\AnthropicRequest;
+use Anthropic\Laravel\Ledger\Attribution;
 use Anthropic\Laravel\ServiceProvider;
 use Anthropic\Responses\Batches\BatchResponse;
 use Anthropic\Responses\Batches\BatchResultResponse;
 use Anthropic\Responses\Messages\CreateResponse;
+use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Events\CallQueuedListener;
 use Illuminate\Support\Facades\Artisan;
@@ -51,6 +56,26 @@ function ledgerUser(int $id = 7): LedgerUser
     $user->id = $id;
 
     return $user;
+}
+
+/**
+ * A batch's succeeded results, the fixture's repeated under an ID each. Composed: the docs show one.
+ */
+function ledgerResults(int $count): BatchResultResponse
+{
+    $message = CreateResponse::fake()->toArray();
+
+    return BatchResultResponse::fake(array_map(fn (int $n): array => ['custom_id' => "request-{$n}", 'result' => ['type' => 'succeeded', 'message' => $message]], range(1, $count)));
+}
+
+/**
+ * Runs the poll job of an ended batch.
+ */
+function pollLedgerBatch(string $id = 'msgbatch_04Rka1yCsMLGPnR7kfPdgR8x', array $attribution = []): void
+{
+    (new PollBatch($id, 'default', 60, now()->addDay()->getTimestamp(), attribution: $attribution))
+        ->withFakeQueueInteractions()
+        ->handle(app(AnthropicManager::class), app('events'));
 }
 
 beforeEach(function () {
@@ -141,6 +166,80 @@ test('a batch\'s results are written by its poll job in a few inserts, billed to
 
     // the poll job wrote them: no queued ledger job per result
     Queue::assertNotPushed(CallQueuedListener::class);
+});
+
+test('a listener that throws on a result leaves the rows and the charge of every result read, its own too', function () {
+    enableLedger();
+    Anthropic::fake([BatchResponse::fake(), ledgerResults(3)]);
+    $budget = Anthropic::budget('user:7')->perDay(1_000);
+    $budget->enforce();
+    $attribution = Attribution::current();
+    Event::listen(BatchResultReceived::class, fn (BatchResultReceived $event) => $event->customId === 'request-2' ? throw new RuntimeException('metrics are down') : null);
+
+    expect(fn () => pollLedgerBatch(attribution: $attribution))->toThrow(RuntimeException::class, 'metrics are down');
+
+    expect(AnthropicRequest::query()->pluck('custom_id')->all())->toBe(['request-1', 'request-2'])
+        ->and($budget->remaining())->toBe(1_000 - 2 * CreateResponse::fake()->usage->billedTokens());
+});
+
+test('a poll job that runs again, killed partway or retried, replaces the batch\'s rows and no others', function (int $count) {
+    enableLedger();
+    Anthropic::fake([BatchResponse::fake(), ledgerResults(1), BatchResponse::fake(), ledgerResults($count), BatchResponse::fake(), ledgerResults($count)]);
+    AnthropicRequest::query()->insert(['connection' => 'default', 'model' => 'claude-sonnet-5-5', 'batch' => false, 'completed' => true, 'created_at' => now()]);
+
+    // another batch, whose request-1 stays
+    pollLedgerBatch('msgbatch_07V2nm5PqB3bP8szLgTmn1EG');
+    pollLedgerBatch();
+    pollLedgerBatch();
+
+    expect(AnthropicRequest::query()->where('batch_id', 'msgbatch_04Rka1yCsMLGPnR7kfPdgR8x')->pluck('custom_id')->all())->toBe(array_map(fn (int $n): string => "request-{$n}", range(1, $count)))
+        ->and(AnthropicRequest::query()->count())->toBe($count + 2);
+})->with(['one insert' => 3, 'more than one insert' => 150]);
+
+test('a poll job that runs again and stops partway keeps every row the batch had', function (int $failing) {
+    enableLedger();
+    Exceptions::fake();
+    Anthropic::fake([BatchResponse::fake(), ledgerResults(150), BatchResponse::fake(), ledgerResults(150)]);
+
+    pollLedgerBatch();
+    $inserts = 0;
+    DB::connection()->beforeExecuting(function (string $query) use (&$inserts, $failing) {
+        if (str_starts_with($query, 'insert') && ++$inserts === $failing) {
+            throw new RuntimeException('lock wait timeout');
+        }
+    });
+    pollLedgerBatch();
+
+    expect(AnthropicRequest::query()->distinct()->count('custom_id'))->toBe(150)
+        ->and(AnthropicRequest::query()->count())->toBe(150);
+    Exceptions::assertReported(fn (RuntimeException $e): bool => $e->getMessage() === 'lock wait timeout');
+})->with(['at the first insert' => 1, 'at the second' => 2]);
+
+test('the rows an earlier run left are looked for on the write connection, since a replica can lag behind', function () {
+    enableLedger();
+    Anthropic::fake([BatchResponse::fake(), ledgerResults(3), BatchResponse::fake(), ledgerResults(3)]);
+
+    pollLedgerBatch();
+    // composed: a replica that has the table and none of the rows
+    $replica = new PDO('sqlite::memory:');
+    $replica->exec((string) DB::scalar("select sql from sqlite_master where name = 'anthropic_requests'"));
+    DB::connection()->setReadPdo($replica);
+    pollLedgerBatch();
+
+    expect(AnthropicRequest::query()->useWritePdo()->count())->toBe(3);
+});
+
+test('a ledger that can\'t be read is reported once, and the batch goes on', function () {
+    // the migration never ran
+    config(['anthropic.ledger.enabled' => true]);
+    Exceptions::fake();
+    Event::fake([BatchEnded::class]);
+    Anthropic::fake([BatchResponse::fake(), ledgerResults(3)]);
+
+    pollLedgerBatch();
+
+    Exceptions::assertReportedCount(1);
+    Event::assertDispatched(BatchEnded::class);
 });
 
 test('a call billed with usage.iterations counts across them, and the row keeps the whole usage', function () {
@@ -293,6 +392,34 @@ test('anthropic:usage sums the ledger by model, feature or day, and says when it
         ->and(Artisan::output())->toContain(LedgerUser::class.':3')
         ->and(Artisan::call('anthropic:usage', ['--by' => 'connection']))->toBe(0)
         ->and(Artisan::output())->toContain('default');
+});
+
+test('anthropic:usage says what the database said when it can\'t read the table', function () {
+    config(['anthropic.ledger.enabled' => true]);
+
+    // the migration never ran
+    $this->artisan('anthropic:usage')
+        ->expectsOutputToContain('no such table: anthropic_requests')
+        ->expectsOutputToContain('--tag=anthropic-migrations')
+        ->assertFailed();
+});
+
+test('a subclass of anthropic:usage from before --organization still sums the ledger', function () {
+    enableLedger();
+    AnthropicRequest::query()->insert(['connection' => 'default', 'model' => 'claude-sonnet-5-5', 'input_tokens' => 1000, 'output_tokens' => 200, 'batch' => false, 'completed' => true, 'created_at' => now()]);
+    $command = new class extends UsageCommand
+    {
+        protected $signature = 'app:usage {--days=7} {--by=model}';
+
+        public function handle(): int
+        {
+            return parent::handle();
+        }
+    };
+    app(Kernel::class)->registerCommand($command);
+
+    expect(Artisan::call('app:usage'))->toBe(0)
+        ->and(Artisan::output())->toMatch('/claude-sonnet-5-5\s*\|\s*1\s*\|\s*1,000\s*\|\s*200/');
 });
 
 test('rows older than prune_after_days go with model:prune --model, and 0 keeps them all', function () {

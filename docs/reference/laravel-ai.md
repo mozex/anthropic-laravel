@@ -20,7 +20,7 @@ An app set up for laravel/ai already has its Anthropic key in `config/ai.php`. W
 ],
 ```
 
-So `Anthropic::messages()` works with nothing more to set, and `withApiKey()` and `organization()` follow the same URL. Named connections never take laravel/ai's key. A key of this package's own always wins, and then laravel/ai's URL isn't used either: set `ANTHROPIC_BASE_URL` for a gateway.
+So `Anthropic::messages()` works with nothing more to set, and `withApiKey()` follows the same URL. `Anthropic::organization()` doesn't: its `admin_key` is this package's own, so it goes to the API, or to this package's `base_url`, and never to laravel/ai's gateway. Named connections never take laravel/ai's key. A key of this package's own always wins, and then laravel/ai's URL isn't used either: set `ANTHROPIC_BASE_URL` for a gateway.
 
 ```php
 use Anthropic\Laravel\Facades\Anthropic;
