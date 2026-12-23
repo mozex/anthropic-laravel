@@ -77,6 +77,8 @@ A plain `send()` after that can get a reply that calls a tool. Nothing answers i
 
 A refusal otherwise leaves the conversation as it was, except for what the turn sent that you didn't give it: tool results a failed run left behind (with the call they answer), a paused turn you resumed, or a message sent again after its stream was cut off. Those go too, since every later turn would send them again and be refused. When the refused message answered a tool call, the call still waits, so answer it again with something else.
 
+A tool can also run on in a queued job, which gives its result to the conversation with `$conversation->finish()` when it's done: see [Async Tools](./async-tools.md).
+
 A `send()` whose reply stops with `pause_turn` isn't done: a server tool is still running. Call `send()` again without a message until it stops with something else. The API refuses a user message while a server tool's call has no result. `runTools()` does this for you.
 
 A reply whose `stop_reason` is `schema_enforcement_failed`, on models later than Claude 5.5, is dropped alone. When the run got a reply before it, because a tool ran or a server tool paused the turn, call `runTools()` without a message, and no tool runs twice. Otherwise its message was taken back, as `send()` and `stream()` take theirs back, so send it again.

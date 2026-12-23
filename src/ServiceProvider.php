@@ -68,6 +68,11 @@ class ServiceProvider extends BaseServiceProvider implements DeferrableProvider
                 __DIR__.'/../database/conversations' => database_path('migrations'),
             ], 'anthropic-conversation-migrations');
 
+            // its own tag too, for an app that has the conversations' tables: publishing those again would copy them under a new date
+            $this->publishesMigrations([
+                __DIR__.'/../database/conversation-results' => database_path('migrations'),
+            ], ['anthropic-conversation-migrations', 'anthropic-conversation-results-migration']);
+
             $this->commands([
                 InstallCommand::class,
                 DoctorCommand::class,

@@ -694,7 +694,7 @@ test('the migration is published under its own tag, and a cache store that canno
     config(['anthropic.conversations.lock_store' => 'plain', 'cache.stores.plain' => ['driver' => 'plain']]);
     $conversation = Conversation::start(conversationParameters());
 
-    expect(BaseServiceProvider::pathsToPublish(ServiceProvider::class, 'anthropic-conversation-migrations'))->toHaveCount(1)
+    expect(BaseServiceProvider::pathsToPublish(ServiceProvider::class, 'anthropic-conversation-migrations'))->toHaveCount(2)
         ->and(array_keys(BaseServiceProvider::pathsToPublish(ServiceProvider::class, 'anthropic-migrations'))[0])->not->toContain('conversations')
         ->and(fn () => $conversation->send('Hello'))->toThrow(InvalidArgumentException::class, 'A conversation turn needs a cache store that can lock')
         ->and(fn () => Conversation::start(conversationParameters(), mode: 'stateless'))->toThrow(InvalidArgumentException::class, "A conversation's mode is replay or thread, [stateless] given.");
@@ -934,15 +934,18 @@ test('the migration\'s names fit MySQL\'s 64 characters under a table prefix', f
     DB::setDefaultConnection('prefixed');
 
     try {
-        $queries = DB::connection('prefixed')->pretend(fn () => (require __DIR__.'/../database/conversations/2026_10_31_000000_create_anthropic_conversations_tables.php')->up());
+        $queries = DB::connection('prefixed')->pretend(function (): void {
+            (require __DIR__.'/../database/conversations/2026_10_31_000000_create_anthropic_conversations_tables.php')->up();
+            (require __DIR__.'/../database/conversation-results/2026_12_23_000000_create_anthropic_conversation_results_table.php')->up();
+        });
     } finally {
         DB::setDefaultConnection($default);
     }
 
     preg_match_all('/(?:constraint|unique|index) `([^`]+)`/', implode("\n", array_column($queries, 'query')), $names);
 
-    expect($names[1])->toHaveCount(5)
-        ->toContain('customer_portal_app_anthropic_messages_position_unique', 'customer_portal_app_anthropic_messages_conversation_foreign')
+    expect($names[1])->toHaveCount(7)
+        ->toContain('customer_portal_app_anthropic_messages_position_unique', 'customer_portal_app_anthropic_messages_conversation_foreign', 'customer_portal_app_anthropic_results_conversation_index')
         ->and(max(array_map(strlen(...), $names[1])))->toBeLessThanOrEqual(64);
 });
 

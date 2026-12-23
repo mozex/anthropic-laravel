@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Anthropic\Laravel\Conversations;
 
+use Anthropic\Exceptions\ToolError;
 use Anthropic\Laravel\AnthropicManager;
 use Anthropic\Laravel\Casts\AsClaudeContent;
 use Anthropic\Laravel\Exceptions\ConversationChanged;
@@ -12,6 +13,12 @@ use Anthropic\Laravel\Responses\StreamResponse;
 use Anthropic\Laravel\Threads\MessageThread;
 use Anthropic\Responses\Messages\CreateResponse;
 use Anthropic\Responses\Messages\StreamResponse as ClientStreamResponse;
+use Anthropic\Schema\EmptyObjects;
+use Anthropic\Threads\MessageThread as ClientMessageThread;
+use Anthropic\Threads\RunningCalls;
+use Anthropic\Threads\ToolOutput;
+use Anthropic\Tools\BaseToolRunner;
+use Anthropic\Tools\WaitTool;
 use Closure;
 use Illuminate\Contracts\Cache\Lock;
 use Illuminate\Contracts\Cache\LockProvider;
@@ -21,10 +28,13 @@ use Illuminate\Database\Eloquent\Prunable;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\MorphTo;
+use Illuminate\Database\Query\Builder as QueryBuilder;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Date;
 use InvalidArgumentException;
 use RuntimeException;
+use stdClass;
 use Throwable;
 
 /**
@@ -37,6 +47,9 @@ use Throwable;
  * Each turn holds a lock on the conversation (`anthropic.conversations.lock_store`) and checks its `turn` as it writes,
  * so two turns at once never interleave: the second waits, and when a lock expired under a turn, the second of the two
  * to finish throws `ConversationChanged` without writing, its request made.
+ *
+ * A tool that runs on in a queued job (`ToolRunning`, with a `WaitTool` among the tools) gives its result with `finish()`,
+ * from any process and without that lock: it waits in `anthropic_conversation_results` until a turn takes it.
  *
  * @property int $id
  * @property string|null $anthropic_connection
@@ -59,6 +72,13 @@ class Conversation extends Model
      * The API keeps the history between turns (the `message-threads-2026-08-12` beta).
      */
     public const THREAD = 'thread';
+
+    /**
+     * The conversations whose tools this process is running, by their lock's name: a job on the `sync` queue runs inside one.
+     *
+     * @var array<string, true>
+     */
+    private static array $running = [];
 
     protected $table = 'anthropic_conversations';
 
@@ -172,7 +192,8 @@ class Conversation extends Model
      * run it again without a message to go on. A reply that never matched its schema (`schema_enforcement_failed`) isn't
      * kept: run again without a message when the run got another reply before it, else with its message again, which was
      * taken back. A run Claude refuses is taken back whole, as `send()` takes a refused message back. The tools' definitions
-     * stay with the conversation, their handlers don't.
+     * stay with the conversation, their handlers don't. A tool that runs on leaves the run to end while Claude waits for it:
+     * its job calls `finish()`, and `continueRun()` goes on.
      *
      * @param  list<class-string|object|array<array-key, mixed>>  $tools
      * @param  array<array-key, mixed>|string|null  $message
@@ -180,7 +201,73 @@ class Conversation extends Model
      */
     public function runTools(array $tools, array|string|null $message = null, array $parameters = [], ?int $maxIterations = null): CreateResponse
     {
-        return $this->turn(function (MessageThread $thread) use ($tools, $message, $parameters, $maxIterations): CreateResponse {
+        return $this->turn(fn (MessageThread $thread, Closure $store, Closure $receive): CreateResponse => $this->run($thread, $receive, $tools, $message, $parameters, $maxIterations), keepsProgress: true);
+    }
+
+    /**
+     * Goes on with what `finish()` or `progress()` brought of the calls that run on, as `runTools()` with no message does: for
+     * the job that ended one, or a job of its own. Null, with no request sent, when there's nothing to go on with: another turn
+     * took the result, the conversation is paused (`runTools()` or a message goes on there), or a call that nobody answered is
+     * in the way. Null too inside a run of this conversation, as on the `sync` queue, since that run takes the result itself.
+     *
+     * @param  list<class-string|object|array<array-key, mixed>>  $tools
+     * @param  array<string, mixed>  $parameters  fields of `create()` for this run only
+     */
+    public function continueRun(array $tools, array $parameters = [], ?int $maxIterations = null): ?CreateResponse
+    {
+        if (isset(self::$running[$this->lockName()])) {
+            return null;
+        }
+
+        return $this->turn(function (MessageThread $thread, Closure $store, Closure $receive) use ($tools, $parameters, $maxIterations): ?CreateResponse {
+            // the results a failed run left wait for a request too; a paused thread has neither
+            $waits = $thread->hasResults() || $thread->toArray()['staged'] > 0;
+
+            return $waits && ! $thread->leavesCalls() ? $this->run($thread, $receive, $tools, null, $parameters, $maxIterations) : null;
+        }, keepsProgress: true);
+    }
+
+    /**
+     * Ends a call that runs on with its outcome: what a tool returns, or a `ToolError` for one that failed. Any process can call
+     * it, a queued job among them, while a turn is under way too: the next turn takes it, or a run once Claude has replied. One
+     * for a call that has ended, or that the conversation doesn't know, is dropped then, so a job may run twice.
+     */
+    public function finish(string $toolUseId, mixed $result = null): void
+    {
+        $this->report($toolUseId, $result, ends: true);
+    }
+
+    /**
+     * Tells Claude how far a call that runs on has come, with the next request that is sent: what the updates before didn't say.
+     */
+    public function progress(string $toolUseId, mixed $output): void
+    {
+        $this->report($toolUseId, $output, ends: false);
+    }
+
+    /**
+     * The tool calls that run on, as their `tool_use` blocks, without those whose outcome has come. It reads the conversation as
+     * stored, so a call that a run still under way started is there once that run has ended.
+     *
+     * @return list<array<array-key, mixed>>
+     */
+    public function runningCalls(): array
+    {
+        return $this->threadWithResults()->runningCalls();
+    }
+
+    /**
+     * @param  Closure(MessageThread): void  $receive
+     * @param  list<class-string|object|array<array-key, mixed>>  $tools
+     * @param  array<array-key, mixed>|string|null  $message
+     * @param  array<string, mixed>  $parameters
+     */
+    private function run(MessageThread $thread, Closure $receive, array $tools, array|string|null $message, array $parameters, ?int $maxIterations): CreateResponse
+    {
+        $lock = $this->lockName();
+        self::$running[$lock] = true;
+
+        try {
             // a thread keeps the system it was created with, so a run can't change it for itself alone
             if ($thread->isThreading() && array_key_exists('system', $parameters)) {
                 throw new InvalidArgumentException('A threaded conversation keeps the system it started with: give it when the conversation starts.');
@@ -192,14 +279,21 @@ class Conversation extends Model
             $own = array_diff_key($parameters, ['messages' => true, 'container' => true]);
             $unrun = $thread->fork();
             $reply = null;
+            $replies = [];
+            $tools = array_map(fn (string|object|array $tool): string|object|array => self::receiving($tool, fn () => $receive($thread)), $tools);
 
             try {
-                $replies = iterator_to_array(self::resource($this->anthropic_connection)
-                    ->toolRunner([...$parameters, 'messages' => self::messageList($message)], $tools, $maxIterations, thread: $thread), false);
-                $reply = array_pop($replies) ?? throw new RuntimeException('The tool runner ended without a reply.');
+                foreach (self::resource($this->anthropic_connection)->toolRunner([...$parameters, 'messages' => self::messageList($message)], $tools, $maxIterations, thread: $thread) as $replied) {
+                    $replies[] = $replied;
+                    // what a job has brought meanwhile goes with the next request, or carries the run on
+                    $receive($thread);
+                }
+
+                // a run given nothing, while a call still runs and nothing has come, sends no request: the last reply stands
+                $reply = array_pop($replies) ?? (self::messageList($message) === [] && $thread->runningCalls() !== [] ? $thread->lastMessage() : null) ?? throw new RuntimeException('The tool runner ended without a reply.');
             } finally {
                 // a refused run took its fields off the thread with it, and a paused turn it went back to has its own
-                if ($reply?->stop_reason !== 'refusal') {
+                if ($reply?->stop_reason !== 'refusal' || ! $thread->isPaused()) {
                     $thread->update([...array_fill_keys(array_keys($own), null), ...array_intersect_key($before, $own)]);
                     // a paused turn goes on with the fields it had, or the API refuses it
                     $thread->keepParameters($own);
@@ -219,7 +313,43 @@ class Conversation extends Model
             }
 
             return $reply;
-        }, keepsProgress: true);
+        } finally {
+            unset(self::$running[$lock]);
+        }
+    }
+
+    /**
+     * A wait tool whose `until` holds the run takes what came meanwhile once it's done, its definition its own; any other tool
+     * stays as it is.
+     *
+     * @param  class-string|object|array<array-key, mixed>  $tool
+     * @param  Closure(): void  $receive
+     * @return class-string|object|array<array-key, mixed>
+     */
+    private static function receiving(string|object|array $tool, Closure $receive): string|object|array
+    {
+        // the container can give the class an `until`
+        $wait = is_string($tool) && is_a($tool, WaitTool::class, true) ? app($tool) : $tool;
+
+        if (! $wait instanceof WaitTool || ! $wait->until instanceof Closure) {
+            return $tool;
+        }
+
+        return new class($wait, $wait->until, $receive) extends WaitTool
+        {
+            public function __construct(private readonly WaitTool $tool, Closure $until, Closure $receive)
+            {
+                parent::__construct($tool->maxSeconds, function (BaseToolRunner $runner, ?int $seconds) use ($until, $receive): void {
+                    $until($runner, $seconds);
+                    $receive();
+                }, $tool->options);
+            }
+
+            public function toArray(): array
+            {
+                return $this->tool->toArray();
+            }
+        };
     }
 
     /**
@@ -230,7 +360,7 @@ class Conversation extends Model
     {
         // from the row as stored: this model can hold counts a query added, or only some of its columns
         $stored = $this->newModelQuery()->whereKey($this->getKey())->useWritePdo()->firstOrFail();
-        $state = $stored->thread()->fork($at)->toArray();
+        $state = $stored->threadWithResults()->fork($at)->toArray();
         // each message keeps the turn that stored it, 0 for the history the first conversation started with
         $turns = $stored->messages()->toBase()->useWritePdo()->pluck('turn')->map(fn (mixed $turn): int => is_numeric($turn) ? (int) $turn : 0)->all();
         $conversation = $stored->replicate(['state'])->setConnection($this->getConnectionName());
@@ -284,13 +414,18 @@ class Conversation extends Model
     }
 
     /**
-     * The messages go with the conversation, whether or not the database cascades, and its forks lose the link.
+     * The messages and what waits for its calls go with the conversation, whether or not the database cascades, and its forks
+     * lose the link.
      */
     protected function pruning(): void
     {
         // through the base query, so the forks keep their updated_at and their own turn to be pruned
         $this->newQuery()->where('forked_from_id', $this->key())->toBase()->update(['forked_from_id' => null]);
         $this->messages()->delete();
+
+        if ($this->hasResultsTable()) {
+            $this->results()->delete();
+        }
     }
 
     /**
@@ -298,8 +433,8 @@ class Conversation extends Model
      *
      * @template T
      *
-     * @param  Closure(MessageThread, Closure(?CreateResponse, array<array-key, mixed>|string|null): void): T  $turn
-     * @return T
+     * @param  Closure(MessageThread, Closure(?CreateResponse, array<array-key, mixed>|string|null): void, Closure(MessageThread): void): T  $turn
+     * @return T null from a turn that sent nothing, stored only when it took a result
      */
     private function turn(Closure $turn, bool $streamed = false, bool $keepsProgress = false): mixed
     {
@@ -312,24 +447,29 @@ class Conversation extends Model
             // deleted since throws before its request is made
             $turnAt = $this->storedRow()->firstOrFail(['turn'])->turn;
             $thread = $this->thread();
-            $store = function (?CreateResponse $reply, array|string|null $message) use ($thread, $turnAt, $lock): void {
+            $received = [];
+            $receive = function (ClientMessageThread $thread) use (&$received): void {
+                $received = [...$received, ...$this->receive($thread, $received)];
+            };
+            $receive($thread);
+            $store = function (?CreateResponse $reply, array|string|null $message) use ($thread, $turnAt, $lock, &$received): void {
                 try {
                     $this->takeBackRefused($thread, $reply, $message);
-                    $this->store($thread, $turnAt);
+                    $this->store($thread, $turnAt, $received);
                 } finally {
                     $lock->release();
                 }
             };
 
             try {
-                $result = $turn($thread, $store);
+                $result = $turn($thread, $store, $receive);
             } catch (Throwable $e) {
                 // the turns a failed tool run finished were billed, and their tools ran: keep them, once it has any; a run
                 // that failed before its first reply stores nothing, as a failed send() doesn't
                 if ($keepsProgress) {
-                    rescue(function () use ($thread, $turnAt): void {
+                    rescue(function () use ($thread, $turnAt, $received): void {
                         if ($this->isNew($thread->lastMessage())) {
-                            $this->store(self::answered($thread), $turnAt);
+                            $this->store(self::answered($thread), $turnAt, $received);
                         }
                     });
                 }
@@ -339,8 +479,8 @@ class Conversation extends Model
 
             if ($streamed) {
                 $release = false;
-            } else {
-                $this->store($thread, $turnAt);
+            } elseif ($result !== null || $received !== []) {
+                $this->store($thread, $turnAt, $received);
             }
 
             return $result;
@@ -376,13 +516,16 @@ class Conversation extends Model
 
     /**
      * Writes the thread's state and the messages it added, or its whole history when it no longer starts with the
-     * stored one (after a compaction), in one transaction that first moves `turn` on from the turn it loaded.
+     * stored one (after a compaction), in one transaction that first moves `turn` on from the turn it loaded. The results the
+     * turn took are in either, so their rows go.
+     *
+     * @param  list<int>  $received
      */
-    private function store(MessageThread $thread, int $turnAt): void
+    private function store(MessageThread $thread, int $turnAt, array $received): void
     {
         $state = $thread->toArray();
 
-        $this->getConnection()->transaction(function () use ($state, $turnAt): void {
+        $this->getConnection()->transaction(function () use ($state, $turnAt, $received): void {
             $moved = $this->storedRow()->where('turn', $turnAt)->update([
                 'state' => self::stateText($state),
                 'turn' => $turnAt + 1,
@@ -409,6 +552,10 @@ class Conversation extends Model
             }
 
             $this->insertMessages(array_slice($state['messages'], $kept), $kept, $turnAt + 1);
+
+            foreach (array_chunk($received, 1000) as $ids) {
+                $this->results()->whereIn('id', $ids)->delete();
+            }
         }, attempts: 3);
 
         $this->forceFill(['state' => self::stateText($state), 'turn' => $turnAt + 1, 'updated_at' => Date::now()]);
@@ -419,7 +566,8 @@ class Conversation extends Model
 
     /**
      * The thread without a last reply whose turn's tool calls weren't answered, in it or in a part before it that it went on
-     * from: a history the API would refuse. A paused turn stays, since it goes on as it is.
+     * from: a history the API would refuse. A paused turn stays, since it goes on as it is, and so does one that only waits,
+     * which the next turn answers.
      */
     private static function answered(MessageThread $thread): MessageThread
     {
@@ -435,7 +583,7 @@ class Conversation extends Model
             }
 
             foreach (is_array($message['content'] ?? null) ? $message['content'] : [] as $block) {
-                if (is_array($block) && ($block['type'] ?? null) === 'tool_use') {
+                if (is_array($block) && ($block['type'] ?? null) === 'tool_use' && (! RunningCalls::isWait($block) || $thread->leavesCalls())) {
                     return $thread->fork(count($messages) - 1);
                 }
             }
@@ -479,6 +627,106 @@ class Conversation extends Model
         }
     }
 
+    /**
+     * Keeps what came of a call that runs on, checked here so that a result the API would refuse fails its own job, not every
+     * turn after it.
+     */
+    private function report(string $toolUseId, mixed $output, bool $ends): void
+    {
+        $result = ToolOutput::later($toolUseId, $output, $ends);
+
+        if ($result !== null) {
+            // tried again on a deadlock, which MySQL can answer an insert with while a turn deletes the rows it took
+            $this->getConnection()->transaction(fn (): bool => $this->results()->insert(['conversation_id' => $this->getKey(), 'tool_use_id' => $toolUseId, 'result' => AsClaudeContent::encode($result), 'created_at' => Date::now()]), attempts: 3);
+        }
+    }
+
+    /**
+     * Gives the thread what waits for its calls, and returns the rows' IDs.
+     *
+     * @param  list<int>  $received  the rows it was given already
+     * @return list<int>
+     */
+    private function receive(ClientMessageThread $thread, array $received = []): array
+    {
+        return $thread->runningCalls() === [] ? [] : self::give($thread, $this->waitingRows($received));
+    }
+
+    /**
+     * What waits for the conversation's calls, but for the rows given already; none in an app that hasn't published the table,
+     * whose own running results, sent by hand, need none.
+     *
+     * @param  list<int>  $received
+     * @return Collection<int, stdClass>
+     */
+    private function waitingRows(array $received = []): Collection
+    {
+        // the IDs in the text: SQL Server takes 2,100 bound parameters
+        return $this->hasResultsTable()
+            ? $this->results()->useWritePdo()->whereIntegerNotInRaw('id', ['received' => $received])->orderBy('id')->get(['id', 'tool_use_id', 'result'])
+            : new Collection;
+    }
+
+    private function hasResultsTable(): bool
+    {
+        return $this->getConnection()->getSchemaBuilder()->hasTable('anthropic_conversation_results');
+    }
+
+    /**
+     * The conversation as a thread that has what waits for its calls.
+     */
+    private function threadWithResults(): MessageThread
+    {
+        $thread = $this->thread();
+
+        if ($thread->runningCalls() === []) {
+            return $thread;
+        }
+
+        // the rows first: a turn that took them in between has them in the thread it stored
+        $rows = $this->waitingRows();
+        $thread = $this->thread();
+        self::give($thread, $rows);
+
+        return $thread;
+    }
+
+    /**
+     * A row for a call that has ended, or that the thread doesn't know, is taken too, and dropped.
+     *
+     * @param  Collection<int, stdClass>  $rows
+     * @return list<int>
+     */
+    private static function give(ClientMessageThread $thread, Collection $rows): array
+    {
+        $ids = [];
+
+        foreach ($rows as $row) {
+            // an empty object in a block stays one
+            $result = is_string($row->result) ? EmptyObjects::decode($row->result) : null;
+            $content = is_array($result) ? $result['content'] ?? null : null;
+            $toolUseId = is_string($row->tool_use_id) ? $row->tool_use_id : '';
+
+            match (is_array($result) ? $result['status'] ?? null : null) {
+                'running' => $thread->progress($toolUseId, $content),
+                'failed' => $thread->finish($toolUseId, new ToolError(is_string($content) || is_array($content) ? $content : '')),
+                default => $thread->finish($toolUseId, $content),
+            };
+
+            $ids[] = is_numeric($row->id) ? (int) $row->id : 0;
+        }
+
+        return $ids;
+    }
+
+    /**
+     * The rows of what came of the conversation's calls, on its own database.
+     */
+    private function results(): QueryBuilder
+    {
+        return $this->getConnection()->table('anthropic_conversation_results')->where('conversation_id', $this->getKey());
+    }
+
     private function lock(): Lock
     {
         $store = config('anthropic.conversations.lock_store');
@@ -488,9 +736,16 @@ class Conversation extends Model
             throw new InvalidArgumentException('A conversation turn needs a cache store that can lock (anthropic.conversations.lock_store): redis, memcached, database, dynamodb, file or array.');
         }
 
-        // with the database (null for a connection that leaves it to the server), since another one, such as another
-        // tenant's, has a conversation of the same ID
-        return $cache->lock('anthropic:conversation:'.md5((string) $this->getConnection()->getDatabaseName()).':'.$this->key(), self::seconds('lock_seconds', 600));
+        return $cache->lock($this->lockName(), self::seconds('lock_seconds', 600));
+    }
+
+    /**
+     * With the database (null for a connection that leaves it to the server), since another one, such as another tenant's, has
+     * a conversation of the same ID.
+     */
+    private function lockName(): string
+    {
+        return 'anthropic:conversation:'.md5((string) $this->getConnection()->getDatabaseName()).':'.$this->key();
     }
 
     private function key(): int|string

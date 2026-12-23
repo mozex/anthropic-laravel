@@ -10,6 +10,14 @@ This release requires `mozex/anthropic-php` 1.18. Read its [upgrade notes](https
 
 `max_resumes` (`ANTHROPIC_MAX_RESUMES`) finishes a Messages turn that stopped early, and is off by default. To use it with a `config/anthropic.php` you published earlier, add `'max_resumes' => env('ANTHROPIC_MAX_RESUMES', 0)` to it. A connection can't have both it and `fallback_models`.
 
+### A New Migration For Async Tools
+
+**Likelihood Of Impact: Low**
+
+Tools that run on in a queued job report to a stored conversation through a new table, `anthropic_conversation_results`. If you published the conversations' migration before and want to use them, run `php artisan vendor:publish --tag=anthropic-conversation-results-migration` and migrate. Publishing `anthropic-conversation-migrations` again would copy the old migration under a new date. Without the table everything else works as before.
+
+`Conversation` has new methods for it: `finish()`, `progress()`, `runningCalls()` and `continueRun()`. A subclass of yours with a method of one of those names needs another name for it.
+
 ### A Cut Tool Call In toVercelStream()
 
 **Likelihood Of Impact: Very Low**

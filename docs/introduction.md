@@ -124,6 +124,7 @@ See [Testing](./reference/testing.md) for the full set of fake patterns and asse
 - [Resumable Messages](./usage/resumption.md): Long answers that go on where they stopped, with one `.env` line
 - [Stored Conversations](./usage/conversations.md): Conversations kept in your database, every block replayed as it came
 - [Tool Use](./usage/tool-use.md): Give Claude custom functions to call, defined from tool classes and closures or listed by an MCP server
+- [Async Tools](./usage/async-tools.md): Slow tools in queued jobs, their results sent to Claude when they're there
 - [Structured Output](./usage/structured-output.md): JSON answers that match a class, a JsonSchema type or your validation rules
 - [Thinking](./usage/thinking.md): Adaptive and extended thinking for complex reasoning
 - [Server Tools](./usage/server-tools.md): Web search and sandboxed code execution
