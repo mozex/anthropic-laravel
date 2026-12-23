@@ -1,8 +1,36 @@
 # Upgrading
 
-## To 1.21.0
+## To 1.17.0
 
-This release requires `mozex/anthropic-php` 1.21. Read its [upgrade notes](https://github.com/mozex/anthropic-php/blob/main/UPGRADING.md#to-1210) as well.
+This release requires `mozex/anthropic-php` 1.17. Read its [upgrade notes](https://github.com/mozex/anthropic-php/blob/main/UPGRADING.md#to-1170) as well.
+
+### Nullable Fields Of Rules Are Asked For
+
+**Likelihood Of Impact: Medium**
+
+With a rules array, `structured()` asks Claude for every `nullable` field, with `null` for one it has nothing for, where Claude could leave the field out even when your input had its value. So `validated()` can hold a key with `null` that used to be missing: `$data['seats'] ?? 1` reads the same, `array_key_exists('seats', $data)` doesn't. `sometimes|nullable` keeps a field optional. A nullable parameter of a class is asked for too, as the client's notes say.
+
+Three rules changed with it, in a tool's `input_schema` too. A field with `accepted`, `declined` or `present` is required, since Laravel fails data without it, unless it's `sometimes`; so a call that leaves one out is answered with an error. `declined` makes a field no other rule types a boolean that's `false`. `required|array` and `filled|array` ask for one item at least. And a `nullable` field with `in:`, `Rule::in()` or `Rule::enum()`, or a `->nullable()->enum([...])` of the schema builder, works, where the API answered it with a 400.
+
+### The Files Beta Comes Out Of Your Config
+
+**Likelihood Of Impact: Medium**
+
+The Files API is generally available. If you put `files-api-2025-04-14` in `config('anthropic.beta')` or `ANTHROPIC_BETA`, as earlier versions of these docs said, take it out: with it, the Files calls keep the beta's shapes, and `expiresAt` stays `null`.
+
+### New Config Keys
+
+**Likelihood Of Impact: Low**
+
+The published config gains `admin_key`, `profile`, `profile_directory`, `federation`, `token_store`, `conversations` and `webhooks`. A config you published earlier lacks them, and a variable such as `ANTHROPIC_ADMIN_KEY` or `ANTHROPIC_WEBHOOK_SIGNING_KEY` does nothing until you add its line; `php artisan anthropic:install` names the keys your file lacks.
+
+If your app runs on laravel/ai's key, look at its environment before you add `profile` and `federation`, or publish the config for the first time. A profile or a federation block comes before laravel/ai's key, so a server that sets `ANTHROPIC_PROFILE` for another tool sends your requests with that login, and one that sets only some of the federation variables, such as `ANTHROPIC_ORGANIZATION_ID`, gets an `ApiKeyIsMissing` exception that names the rest. Leave out the lines you don't use.
+
+### Connections No Longer Inherit A Top-Level driver
+
+**Likelihood Of Impact: Low**
+
+A named connection without a `driver` used to take one set at the top level of `config/anthropic.php`. It now goes to the Claude API. If you registered a driver with `Anthropic::extend()` and named it at the top level, name it in each connection that uses it.
 
 ### Anthropic::organization() Returns The Admin API
 
@@ -16,71 +44,7 @@ This release requires `mozex/anthropic-php` 1.21. Read its [upgrade notes](https
 ],
 ```
 
-`Anthropic::connection('admin')->request('GET', 'organizations/users')` then works as before. A `Connection` subclass that declares `organization()` with another signature no longer loads.
-
-### The Config Gains admin_key
-
-**Likelihood Of Impact: Low**
-
-The published config reads `ANTHROPIC_ADMIN_KEY` as `admin_key`. A config you published earlier lacks it unless you added it yourself, and the variable does nothing until you add the line; `php artisan anthropic:install` names it among the keys your file lacks.
-
-## To 1.19.0
-
-This release requires `mozex/anthropic-php` 1.19. Read its [upgrade notes](https://github.com/mozex/anthropic-php/blob/main/UPGRADING.md#to-1190) as well.
-
-### The Files Beta Comes Out Of Your Config
-
-**Likelihood Of Impact: Medium**
-
-The Files API is generally available. If you put `files-api-2025-04-14` in `config('anthropic.beta')` or `ANTHROPIC_BETA`, as earlier versions of these docs said, take it out: with it, the Files calls keep the beta's shapes, and `expiresAt` stays `null`.
-
-### Anthropic::files() Returns The Package's Own Resource
-
-**Likelihood Of Impact: Low**
-
-`Anthropic::files()` and a connection's `files()` return `Anthropic\Laravel\Resources\Files`, which implements `FilesContract` and passes every call to the client's resource, as `messages()` and `models()` already did. Code typed against `FilesContract` keeps working. A check like `instanceof Anthropic\Resources\Files`, or `instanceof FilesTestResource` under the fake, is now false, and a parameter or property typed with either class throws a `TypeError`: type it `FilesContract`, and assert on the fake with `Anthropic::assertSent()`. A `Connection` subclass that declares `files()` returning `FilesContract` no longer loads.
-
-### Connections Gain skills() And userProfiles()
-
-**Likelihood Of Impact: Low**
-
-`Anthropic::skills()` returns `Anthropic\Laravel\Resources\Skills`, the client's Skills resource with `createFromDisk()` and `createVersionFromDisk()`, and `Anthropic::userProfiles()` the client's user profiles resource. A `Connection` subclass that declares either with another signature no longer loads.
-
-## To 1.17.0
-
-This release requires `mozex/anthropic-php` 1.17. Read its [upgrade notes](https://github.com/mozex/anthropic-php/blob/main/UPGRADING.md#to-1170) as well.
-
-### Nullable Fields Of Rules Are Asked For
-
-**Likelihood Of Impact: Medium**
-
-With a rules array, `structured()` asks Claude for every `nullable` field, with `null` for one it has nothing for, where Claude could leave the field out even when your input had its value. So `validated()` can hold a key with `null` that used to be missing: `$data['seats'] ?? 1` reads the same, `array_key_exists('seats', $data)` doesn't. `sometimes|nullable` keeps a field optional. A nullable parameter of a class is asked for too, as the client's notes say.
-
-Three rules changed with it, in a tool's `input_schema` too. A field with `accepted`, `declined` or `present` is required, since Laravel fails data without it, unless it's `sometimes`; so a call that leaves one out is answered with an error. `declined` makes a field no other rule types a boolean that's `false`. `required|array` and `filled|array` ask for one item at least. And a `nullable` field with `in:`, `Rule::in()` or `Rule::enum()`, or a `->nullable()->enum([...])` of the schema builder, works, where the API answered it with a 400.
-
-### A Stream That Fails Is Closed, And toTextStream() Reports One Cut Off
-
-**Likelihood Of Impact: Low**
-
-`toEventStream()`, `toTextStream()`, `toVercelStream()`, `broadcastTo()` and the Livewire trait close a stream that failed, one of your callbacks' exceptions included, so `onEnd()` runs then with what arrived. An exception your `onEnd()` throws there is reported. `toTextStream()` also reports a stream that ends before the message does, which it used to end without a word.
-
-### structured() Tries A Failed Schema And A Paused Turn Again
-
-**Likelihood Of Impact: Low**
-
-`Anthropic::messages()->structured()` sends the request again, unchanged, when the reply stops with `schema_enforcement_failed` (new on models later than Claude 5.5), out of its `retries`, and resumes a turn Claude paused for a server tool, up to five times. Each is a billed call. A paused turn used to throw at once.
-
-### Events Leave Out More Of What Could Hold A Secret
-
-**Likelihood Of Impact: Low**
-
-The message of `RequestFailed` and of Laravel's `ConnectionFailed` has the URL without its query and user info, where a gateway key may ride. The `ConnectionException` that `ConnectionFailed` carries no longer has a previous exception or a trace, which held the request as sent, and Laravel's `ResponseReceived` has no `Set-Cookie`. The exception your own code catches is unchanged.
-
-### ThrottlesAnthropic Releases A Job Whose Stream Went Silent
-
-**Likelihood Of Impact: Low**
-
-A stream that sends nothing for twice the request timeout throws a `TimeoutException`, so `ThrottlesAnthropic` releases the job as it does for any request without an answer. It used to throw a `RuntimeException`, which counted against `$maxExceptions`. A release doesn't, and each run may be billed, so a job whose model thinks in silence for longer than that needs a higher `request_timeout`, or a short `retryUntil()`.
+`Anthropic::connection('admin')->request('GET', 'organizations/users')` then works as before, and a test's `assertSentOn('organization', ...)` for such a call names `admin` instead. A property or parameter typed `ClientContract` that takes `Anthropic::organization()` throws a `TypeError`: type it `OrganizationContract`. An `AnthropicManager` subclass that declares `organization(): ClientContract` no longer loads.
 
 ### organization(), enterprise() And compliance() Never Follow laravel/ai's URL
 
@@ -88,11 +52,43 @@ A stream that sends nothing for twice the request timeout throws a `TimeoutExcep
 
 In an app that runs on laravel/ai's key, the clients with keys of their own (`admin_key`, `enterprise_key`, `compliance_key`) went to laravel/ai's `url` too, which could hand an organization's key to a gateway. They now go to the API, or to this package's `base_url` when you set one. If your gateway serves the Admin API, set `ANTHROPIC_BASE_URL`.
 
+### Anthropic::files() Returns The Package's Own Resource
+
+**Likelihood Of Impact: Low**
+
+`Anthropic::files()` and a connection's `files()` return `Anthropic\Laravel\Resources\Files`, which implements `FilesContract` and passes every call to the client's resource, as `messages()` and `models()` already did. Code typed against `FilesContract` keeps working. A check like `instanceof Anthropic\Resources\Files`, or `instanceof FilesTestResource` under the fake, is now false, and a parameter or property typed with either class throws a `TypeError`: type it `FilesContract`, and assert on the fake with `Anthropic::assertSent()`. A `Connection` subclass that declares `files()` returning `FilesContract` no longer loads.
+
+### structured() Tries A Failed Schema And A Paused Turn Again
+
+**Likelihood Of Impact: Low**
+
+`Anthropic::messages()->structured()` sends the request again, unchanged, when the reply stops with `schema_enforcement_failed` (new on models later than Claude 5.5), out of its `retries`, and resumes a turn Claude paused for a server tool, up to five times. Each is a billed call. A paused turn used to throw at once.
+
+### A Stream That Fails Is Closed, And toTextStream() Reports One Cut Off
+
+**Likelihood Of Impact: Low**
+
+`toEventStream()`, `toTextStream()`, `toVercelStream()`, `broadcastTo()` and the Livewire trait close a stream that failed, one of your callbacks' exceptions included, so `onEnd()` runs then with what arrived. An exception your `onEnd()` throws there is reported. `toTextStream()` also reports a stream that ends before the message does, which it used to end without a word.
+
+### ThrottlesAnthropic Releases A Job Whose Stream Went Silent
+
+**Likelihood Of Impact: Low**
+
+A stream that sends nothing for twice the request timeout throws a `TimeoutException`, so `ThrottlesAnthropic` releases the job as it does for any request without an answer. It used to throw a `RuntimeException`, which counted against `$maxExceptions`. A release doesn't, and each run may be billed, so a job whose model thinks in silence for longer than that needs a higher `request_timeout`, or a short `retryUntil()`.
+
 ### A Batch With Missing Results Fails Its Poll Job
 
 **Likelihood Of Impact: Low**
 
 The API sends no length with a batch's results, so a download cut off at the end of a line looked complete, and `then()` ran on part of the answers. The poll job now compares what it read with the batch's counts, and fails with a `RuntimeException`, which `catch()` gets, when some are missing. Under `Anthropic::fake()` nothing is compared, so your tests keep working.
+
+### Events Leave Out More Of What Could Hold A Secret
+
+**Likelihood Of Impact: Low**
+
+The message of `RequestFailed` and of Laravel's `ConnectionFailed` has the URL without its query and user info, where a gateway key may ride. The `ConnectionException` that `ConnectionFailed` carries no longer has a previous exception or a trace, which held the request as sent, and Laravel's `ResponseReceived` has no `Set-Cookie`. The exception your own code catches is unchanged.
+
+In the events and Telescope, text or a number under `access_token`, `refresh_token`, `client_secret`, `secret_value` or `signing_secret` reads `********`, as `authorization_token` already did, wherever it sits: a tool call's `input` with a field of that name too. A listener that needs such a value takes it from the response your own code gets.
 
 ### Context Counts Every Iteration's Tokens
 
@@ -100,11 +96,29 @@ The API sends no length with a batch's results, so a download cut off at the end
 
 With `ANTHROPIC_CONTEXT=true`, `anthropic_input_tokens` and `anthropic_output_tokens` sum a call's `usage.iterations` (compaction, the advisor, a fallback), as the usage ledger does, where they held only the last answer's. They're higher for such a call and the same for any other.
 
+### anthropic:install Publishes Only The Config
+
+**Likelihood Of Impact: Low**
+
+`php artisan anthropic:install` used to publish the usage ledger's migration beside the config. It now publishes the config alone, and each migration has its own tag: `anthropic-migrations` for the ledger, `anthropic-conversation-migrations` for stored conversations. A script that runs `vendor:publish` with this package's `--provider` publishes both, so your next `migrate` creates the conversation tables too: pass `--tag=anthropic-config` for the config alone.
+
 ### The Messages Resource Gains thread() And toolRunner()
 
 **Likelihood Of Impact: Low**
 
 `Anthropic::messages()` gains `thread()`, which starts a message thread, and `toolRunner()`, which runs the tool loop. A subclass of `Anthropic\Laravel\Resources\Messages` that declares either with another signature no longer loads.
+
+### Connections Gain skills(), userProfiles() And organization()
+
+**Likelihood Of Impact: Low**
+
+`Anthropic::skills()` returns `Anthropic\Laravel\Resources\Skills`, the client's Skills resource with `createFromDisk()` and `createVersionFromDisk()`, and `Anthropic::userProfiles()` the client's user profiles resource. A connection's `organization()` is the Admin API with that connection's key. A `Connection` subclass that declares one of the three with another signature no longer loads.
+
+### The Manager Gains mcpTools() And mcpServer()
+
+**Likelihood Of Impact: Low**
+
+`Anthropic::mcpTools()` and `Anthropic::mcpServer()` are methods of the package now, so an `Anthropic::macro()` of yours with either name is never called: rename it. An `AnthropicManager` subclass that declares either with another signature no longer loads.
 
 ## To 1.16.0
 
