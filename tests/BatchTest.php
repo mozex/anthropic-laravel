@@ -19,6 +19,11 @@ use Anthropic\Responses\Batches\BatchListResponse;
 use Anthropic\Responses\Batches\BatchResponse;
 use Anthropic\Responses\Batches\BatchResultResponse;
 use Anthropic\Testing\Enums\OverrideStrategy;
+use GuzzleHttp\Promise\Create;
+use GuzzleHttp\Promise\PromiseInterface;
+use GuzzleHttp\Psr7\FnStream;
+use GuzzleHttp\Psr7\Response;
+use GuzzleHttp\Psr7\Utils;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
@@ -30,6 +35,7 @@ use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
 use Laravel\Telescope\ExtractProperties;
 use PHPUnit\Framework\ExpectationFailedException;
+use Psr\Http\Message\RequestInterface;
 use Tests\TestCase;
 
 uses(TestCase::class);
@@ -182,6 +188,42 @@ test('results cut off at the end of a line fail the poll job, since the API send
         '*/results' => Http::response(file_get_contents(__DIR__.'/../vendor/mozex/anthropic-php/src/Testing/Responses/Fixtures/Batches/BatchResultResponseFixture.jsonl'), 200, ['Content-Type' => 'application/x-jsonl']),
         '*' => Http::response(BatchResponse::fake(['request_counts' => ['processing' => 0, 'succeeded' => $succeeded, 'errored' => 1, 'canceled' => 0, 'expired' => 0, 'total' => $succeeded + 1]])->toArray()),
     ]);
+    $job = (new PollBatch('msgbatch_04Rka1yCsMLGPnR7kfPdgR8x', 'default', 60, now()->addDay()->getTimestamp(), [static fn () => Cache::put('batch', 'then')]))->withFakeQueueInteractions();
+    $handle = fn () => $job->handle(app(AnthropicManager::class), app('events'));
+
+    $complete
+        ? $handle()
+        : expect($handle)->toThrow(RuntimeException::class, 'The results of the batch [msgbatch_04Rka1yCsMLGPnR7kfPdgR8x] were cut off: 2 of 3 came.');
+
+    expect(Cache::get('batch'))->toBe($complete ? 'then' : null);
+    Event::assertDispatchedTimes(BatchResultReceived::class, 2);
+    Event::assertDispatchedTimes(BatchEnded::class, $complete ? 1 : 0);
+})->with(['all there' => [1, true], 'one missing' => [2, false]]);
+
+test('results whose connection closed early are done when every one came, whichever Guzzle says so', function (int $succeeded, bool $complete) {
+    Event::fake([BatchResultReceived::class, BatchEnded::class]);
+    // composed: the same answers, the results through a body that ends as Guzzle 8's does without its last chunk
+    $left = file_get_contents(__DIR__.'/../vendor/mozex/anthropic-php/src/Testing/Responses/Fixtures/Batches/BatchResultResponseFixture.jsonl');
+    $results = FnStream::decorate(Utils::streamFor(''), [
+        'isSeekable' => fn (): bool => false,
+        'eof' => fn (): bool => false,
+        'getMetadata' => fn (?string $key = null): mixed => ['unread_bytes' => 0, 'timed_out' => false][$key] ?? null,
+        'read' => function (int $length) use (&$left): string {
+            if ($left === '') {
+                throw new RuntimeException('Response body ended before the chunked body was complete');
+            }
+
+            [$read, $left] = [substr($left, 0, $length), substr($left, $length)];
+
+            return $read;
+        },
+    ]);
+    $batch = json_encode(BatchResponse::fake(['request_counts' => ['processing' => 0, 'succeeded' => $succeeded, 'errored' => 1, 'canceled' => 0, 'expired' => 0, 'total' => $succeeded + 1]])->toArray());
+    config(['anthropic.api_key' => 'sk-ant-test', 'anthropic.http.middleware' => [fn (): Closure => fn (RequestInterface $request): PromiseInterface => Create::promiseFor(
+        str_ends_with($request->getUri()->getPath(), '/results')
+            ? new Response(200, ['Content-Type' => 'application/x-jsonl'], $results)
+            : new Response(200, ['Content-Type' => 'application/json'], $batch),
+    )]]);
     $job = (new PollBatch('msgbatch_04Rka1yCsMLGPnR7kfPdgR8x', 'default', 60, now()->addDay()->getTimestamp(), [static fn () => Cache::put('batch', 'then')]))->withFakeQueueInteractions();
     $handle = fn () => $job->handle(app(AnthropicManager::class), app('events'));
 

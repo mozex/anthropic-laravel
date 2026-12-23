@@ -7,6 +7,7 @@ namespace Anthropic\Laravel\Batches;
 use Anthropic\Exceptions\ConnectionException;
 use Anthropic\Exceptions\ErrorException;
 use Anthropic\Exceptions\OAuthException;
+use Anthropic\Exceptions\TransporterException;
 use Anthropic\Laravel\AnthropicManager;
 use Anthropic\Laravel\Budgets\Budget;
 use Anthropic\Laravel\Connection;
@@ -14,7 +15,9 @@ use Anthropic\Laravel\Events\BatchEnded;
 use Anthropic\Laravel\Events\BatchResultReceived;
 use Anthropic\Laravel\Events\UsageRecorded;
 use Anthropic\Laravel\Ledger\AnthropicRequest;
+use Anthropic\Responses\Batches\BatchIndividualResponse;
 use Anthropic\Testing\ClientFake;
+use Generator;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Contracts\Queue\ShouldBeUnique;
@@ -147,7 +150,7 @@ class PollBatch implements ShouldBeUnique, ShouldQueue
 
         // Written and charged for what was read even when a listener throws partway: the API billed it.
         try {
-            foreach ($results ?? [] as $individual) {
+            foreach (self::arriving($results ?? []) as $individual) {
                 $read++;
                 $message = $individual->result->message;
                 $usage = null;
@@ -225,6 +228,24 @@ class PollBatch implements ShouldBeUnique, ShouldQueue
     {
         foreach ($this->catch as $callback) {
             $callback($exception);
+        }
+    }
+
+    /**
+     * The results to their end, or to where they were cut off, which Guzzle 8 says and Guzzle 7 can't: the batch's counts
+     * tell whether one is missing, on both. What a listener throws never comes through here.
+     *
+     * @param  iterable<int, BatchIndividualResponse>  $results
+     * @return Generator<int, BatchIndividualResponse>
+     */
+    private static function arriving(iterable $results): Generator
+    {
+        try {
+            yield from $results;
+        } catch (ConnectionException $e) {
+            // it went silent: the job fails with that, as on any connection lost partway
+            throw $e;
+        } catch (TransporterException) {
         }
     }
 
