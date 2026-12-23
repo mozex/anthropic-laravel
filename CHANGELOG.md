@@ -2,6 +2,30 @@
 
 All notable changes to `anthropic-laravel` will be documented in this file.
 
+## 1.18.0 - 2026-12-23
+
+### What's Changed
+
+* Requires `mozex/anthropic-php` 1.18, with automatic resuming and async tools.
+* Long answers can finish by themselves. Set `ANTHROPIC_MAX_RESUMES=3`, and a reply that stops at `max_tokens`, at the API's server timeout or with `pause_turn` goes on in up to three more requests and comes back as one. It works for `create()`, streams, threads, tool runs and stored conversations, and it's off by default. The API bills every request, and an enforced token budget that runs out stops them. It can't share a connection with `fallback_models`.
+* A stored conversation keeps the token of an answer that stopped at your limit. `send()`, `stream()` or `runTools()` without a message goes on with it, from any request or job within 24 hours.
+* A tool can hand its work to a queued job. It returns a `ToolRunning`, Claude goes on, and the job gives the outcome with `$conversation->finish()`. `continueRun()` then lets Claude answer, `progress()` sends an update, and `runningCalls()` lists what's still going.
+* `structured()` goes on with the token of a paused turn.
+* `anthropic:doctor` counts the resuming requests when it checks your queues' `retry_after` against the longest call.
+
+#### Fixes
+
+* `toVercelStream()` no longer sends a tool call that was cut partway through its input. It went out with an empty input, and a client-side tool could run on it.
+
+Update both packages together: `composer update mozex/anthropic-php mozex/anthropic-laravel`.
+
+* For automatic resuming, a config file you published earlier needs the new key: `'max_resumes' => env('ANTHROPIC_MAX_RESUMES', 0)`.
+* For async tools on stored conversations you already have, run `php artisan vendor:publish --tag=anthropic-conversation-results-migration` and `php artisan migrate`.
+
+`UPGRADING.md` lists the changes that can affect code written against 1.17, such as a `Conversation` subclass of yours that already has a method named `finish()`, `progress()`, `runningCalls()` or `continueRun()`.
+
+**Full Changelog**: https://github.com/mozex/anthropic-laravel/compare/1.17.1...1.18.0
+
 ## 1.17.1 - 2026-12-23
 
 ### What's Changed
@@ -240,6 +264,7 @@ foreach ($response->usage->iterations ?? [] as $iteration) {
 
 
 
+
 ```
 #### Improved
 
@@ -288,6 +313,7 @@ $response = Anthropic::messages()->create([
         ],
     ]],
 ]);
+
 
 
 
