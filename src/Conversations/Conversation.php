@@ -24,6 +24,7 @@ use Illuminate\Database\Eloquent\Relations\MorphTo;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Date;
 use InvalidArgumentException;
+use RuntimeException;
 use Throwable;
 
 /**
@@ -58,11 +59,6 @@ class Conversation extends Model
      * The API keeps the history between turns (the `message-threads-2026-08-12` beta).
      */
     public const THREAD = 'thread';
-
-    /**
-     * The stop reasons of a reply its exchange goes on from.
-     */
-    private const UNFINISHED = ['tool_use', 'pause_turn', 'compaction'];
 
     protected $table = 'anthropic_conversations';
 
@@ -141,15 +137,20 @@ class Conversation extends Model
 
     /**
      * Sends a turn, `$message` (a user message's text, a message, or a list of them) after anything staged, and stores
-     * it with its reply. A message Claude refuses isn't kept, and neither is an exchange that wasn't finished when it went,
-     * such as the tool results a failed run left: sent again with every later turn, it would be refused each time.
+     * it with its reply. A message Claude refuses isn't kept, and neither is what the turn sent beside it, or without one:
+     * the tool results a failed run left, a paused turn, a message whose stream was cut off.
      *
      * @param  array<array-key, mixed>|string|null  $message
      * @param  array<string, mixed>  $parameters  fields of `create()` for this turn only
      */
     public function send(array|string|null $message = null, array $parameters = []): CreateResponse
     {
-        return $this->turn(fn (MessageThread $thread): CreateResponse => $thread->send(self::message($message), $parameters), $message);
+        return $this->turn(function (MessageThread $thread) use ($message, $parameters): CreateResponse {
+            $reply = $thread->send(self::message($message), $parameters);
+            $this->takeBackRefused($thread, $reply, $message);
+
+            return $reply;
+        });
     }
 
     /**
@@ -161,7 +162,7 @@ class Conversation extends Model
      */
     public function stream(array|string|null $message = null, array $parameters = []): StreamResponse
     {
-        return $this->turn(fn (MessageThread $thread, Closure $store): StreamResponse => $thread->sendStream(self::message($message), $parameters)->onEnd(fn (ClientStreamResponse $stream) => $store($stream->currentMessage())), $message, streamed: true);
+        return $this->turn(fn (MessageThread $thread, Closure $store): StreamResponse => $thread->sendStream(self::message($message), $parameters)->onEnd(fn (ClientStreamResponse $stream) => $store($stream->currentMessage(), $message)), streamed: true);
     }
 
     /**
@@ -191,9 +192,9 @@ class Conversation extends Model
             $unrun = $thread->fork();
 
             try {
-                $reply = self::resource($this->anthropic_connection)
-                    ->toolRunner([...$parameters, 'messages' => self::messageList($message)], $tools, $maxIterations, thread: $thread)
-                    ->runUntilDone();
+                $replies = iterator_to_array(self::resource($this->anthropic_connection)
+                    ->toolRunner([...$parameters, 'messages' => self::messageList($message)], $tools, $maxIterations, thread: $thread), false);
+                $reply = array_pop($replies) ?? throw new RuntimeException('The tool runner ended without a reply.');
             } finally {
                 $thread->update([...array_fill_keys(array_keys($own), null), ...array_intersect_key($before, $own)]);
             }
@@ -205,8 +206,13 @@ class Conversation extends Model
                 $thread->rewindTo($unrun);
             }
 
+            // what waited before the run was refused only when its first request was
+            if ($replies === []) {
+                $this->takeBackRefused($thread, $reply, $message);
+            }
+
             return $reply;
-        }, $message, keepsProgress: true);
+        }, keepsProgress: true);
     }
 
     /**
@@ -218,13 +224,15 @@ class Conversation extends Model
         // from the row as stored: this model can hold counts a query added, or only some of its columns
         $stored = $this->newModelQuery()->whereKey($this->getKey())->useWritePdo()->firstOrFail();
         $state = $stored->thread()->fork($at)->toArray();
-        $conversation = $stored->replicate(['state', 'turn'])->setConnection($this->getConnectionName());
+        // each message keeps the turn that stored it, 0 for the history the first conversation started with
+        $turns = $stored->messages()->toBase()->useWritePdo()->pluck('turn')->map(fn (mixed $turn): int => is_numeric($turn) ? (int) $turn : 0)->all();
+        $conversation = $stored->replicate(['state'])->setConnection($this->getConnectionName());
         $conversation->setRelations(array_intersect_key($this->getRelations(), ['owner' => true]));
-        $conversation->forceFill(['state' => self::stateText($state), 'turn' => 0, 'forked_from_id' => $this->getKey(), 'forked_at' => count($state['messages'])]);
+        $conversation->forceFill(['state' => self::stateText($state), 'forked_from_id' => $this->getKey(), 'forked_at' => count($state['messages'])]);
 
-        $conversation->getConnection()->transaction(function () use ($conversation, $state): void {
+        $conversation->getConnection()->transaction(function () use ($conversation, $state, $turns): void {
             $conversation->save();
-            $conversation->insertMessages($state['messages'], 0);
+            $conversation->insertMessages($state['messages'], 0, $turns);
         });
 
         return $conversation;
@@ -283,13 +291,11 @@ class Conversation extends Model
      *
      * @template T
      *
-     * @param  Closure(MessageThread, Closure(?CreateResponse): void): T  $turn
-     * @param  array<array-key, mixed>|string|null  $message  what the turn was given to send
+     * @param  Closure(MessageThread, Closure(?CreateResponse, array<array-key, mixed>|string|null): void): T  $turn
      * @return T
      */
-    private function turn(Closure $turn, array|string|null $message, bool $streamed = false, bool $keepsProgress = false): mixed
+    private function turn(Closure $turn, bool $streamed = false, bool $keepsProgress = false): mixed
     {
-        $resumed = $message === null || $message === [];
         $lock = $this->lock();
         $lock->block(self::seconds('wait_seconds', 10));
         $release = true;
@@ -299,12 +305,9 @@ class Conversation extends Model
             // deleted since throws before its request is made
             $turnAt = $this->storedRow()->firstOrFail(['turn'])->turn;
             $thread = $this->thread();
-            $store = function (?CreateResponse $reply) use ($thread, $turnAt, $lock, $resumed): void {
+            $store = function (?CreateResponse $reply, array|string|null $message) use ($thread, $turnAt, $lock): void {
                 try {
-                    if ($reply?->stop_reason === 'refusal') {
-                        $this->takeBackUnfinished($thread, $resumed);
-                    }
-
+                    $this->takeBackRefused($thread, $reply, $message);
                     $this->store($thread, $turnAt);
                 } finally {
                     $lock->release();
@@ -330,10 +333,6 @@ class Conversation extends Model
             if ($streamed) {
                 $release = false;
             } else {
-                if ($result instanceof CreateResponse && $result->stop_reason === 'refusal') {
-                    $this->takeBackUnfinished($thread, $resumed);
-                }
-
                 $this->store($thread, $turnAt);
             }
 
@@ -346,38 +345,16 @@ class Conversation extends Model
     }
 
     /**
-     * After a refusal, takes what it answered off the thread, or every later turn would send it again: what waited to be
-     * sent (the results a failed run left, a message whose stream was cut off), and with it the exchange that isn't
-     * finished, whole, back to the last reply that ended one. Left in part, it can end in what the API takes no user
-     * message after: a system message, or a server tool's call without its result. The history the conversation started
-     * with stays.
+     * After a refusal, takes off the thread what the turn sent without being given it, or every later turn would send it
+     * again: a failed run's results, a paused reply, a message whose stream was cut off. The history the conversation
+     * started with stays.
      *
-     * @param  bool  $resumed  whether the turn brought no message of its own, so a paused or cut-off turn was sent again
+     * @param  array<array-key, mixed>|string|null  $message  what the turn was given
      */
-    private function takeBackUnfinished(MessageThread $thread, bool $resumed): void
+    private function takeBackRefused(MessageThread $thread, ?CreateResponse $reply, array|string|null $message): void
     {
-        $state = $thread->toArray();
-        $messages = $state['messages'];
-        $stopped = fn (int $at): mixed => is_array($messages[$at]['response'] ?? null) ? $messages[$at]['response']['stop_reason'] ?? null : null;
-        // a fork's rows are all its first ones, an unfinished exchange of its source's among them
-        $started = $this->storedRow()->value('forked_at') === null ? $this->messages()->toBase()->useWritePdo()->where('turn', 0)->count() : 0;
-        $keep = max($started, count($messages) - $state['staged']);
-
-        if ($keep > $started) {
-            $last = $messages[$keep - 1];
-            $finished = is_array($last['response'] ?? null) && ($last['partial'] ?? false) !== true && ! in_array($stopped($keep - 1), self::UNFINISHED, true);
-
-            if ($stopped($keep - 1) === 'tool_use' || ($resumed && ! $finished)) {
-                $keep--;
-
-                while ($keep > $started && (($messages[$keep - 1]['role'] ?? null) !== 'assistant' || in_array($stopped($keep - 1), self::UNFINISHED, true))) {
-                    $keep--;
-                }
-            }
-        }
-
-        if ($keep < count($messages)) {
-            $thread->rewindTo($thread->fork($keep));
+        if ($reply?->stop_reason === 'refusal') {
+            $thread->takeBackRefused($message === null || $message === [], $this->messages()->toBase()->useWritePdo()->where('turn', 0)->count());
         }
     }
 
@@ -452,8 +429,9 @@ class Conversation extends Model
 
     /**
      * @param  list<array<array-key, mixed>>  $messages
+     * @param  int|array<array-key, int>  $turn  the turn that stores them, or each one's own
      */
-    private function insertMessages(array $messages, int $from, int $turn = 0): void
+    private function insertMessages(array $messages, int $from, int|array $turn = 0): void
     {
         if ($messages === []) {
             return;
@@ -473,7 +451,7 @@ class Conversation extends Model
                 'response_id' => is_string($response['id'] ?? null) ? $response['id'] : null,
                 'model' => is_string($response['model'] ?? null) ? $response['model'] : null,
                 'stop_reason' => is_string($response['stop_reason'] ?? null) ? $response['stop_reason'] : null,
-                'turn' => $turn,
+                'turn' => is_int($turn) ? $turn : $turn[$offset] ?? 0,
                 'created_at' => $now,
             ];
         }
