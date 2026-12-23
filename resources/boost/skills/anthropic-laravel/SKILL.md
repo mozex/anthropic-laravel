@@ -75,7 +75,7 @@ return [
 
 If the config has neither `api_key` nor `auth_token` (and laravel/ai has no Anthropic key either) when the client resolves, the deferred service provider throws `Anthropic\Laravel\Exceptions\ApiKeyIsMissing`. The binding is a singleton, so `Anthropic::messages()`, `app('anthropic')`, and `app(\Anthropic\Contracts\ClientContract::class)` all resolve the same instance.
 
-Raise `ANTHROPIC_REQUEST_TIMEOUT` to 60+ seconds for extended thinking on high/max effort, code execution with slow scripts, or very large contexts. Streaming only applies the timeout to the initial connection; chunks flow freely after that.
+Raise `ANTHROPIC_REQUEST_TIMEOUT` to 60+ seconds for extended thinking on high/max effort, code execution with slow scripts, or very large contexts. On a stream the timeout applies to each read: one that sends nothing for twice as long throws a `TimeoutException`, so keep it above the longest silence of a model that thinks without showing it. In a job, `ThrottlesAnthropic` releases that without counting it against `$maxExceptions`, and each run may be billed.
 
 ## The Facade
 
