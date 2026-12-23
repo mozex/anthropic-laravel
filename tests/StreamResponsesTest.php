@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Anthropic\Exceptions\OverloadedException;
 use Anthropic\Laravel\Events\UsageRecorded;
 use Anthropic\Laravel\Facades\Anthropic;
+use Anthropic\Resources\Messages;
 use Anthropic\Responses\Messages\CountTokensResponse;
 use Anthropic\Responses\Messages\CreateResponse;
 use Anthropic\Responses\Messages\CreateStreamedResponse;
@@ -153,6 +154,34 @@ test('toVercelStream() sends the UI message stream parts under its header, endin
     ]);
 });
 
+test('a tool input reaches the browser as Claude wrote it, an empty object inside it too', function (string $json) {
+    $message = CreateResponse::fake(['stop_reason' => 'tool_use'])->toArray();
+    Anthropic::fake([CreateStreamedResponse::fake([
+        ['type' => 'message_start', 'message' => [...$message, 'content' => [], 'stop_reason' => null]],
+        ['type' => 'content_block_start', 'index' => 0, 'content_block' => ['type' => 'tool_use', 'id' => 'toolu_01T1x1fJ34qAmk2tNTrN7Up6', 'name' => 'search_orders', 'input' => new ArrayObject]],
+        ['type' => 'content_block_delta', 'index' => 0, 'delta' => ['type' => 'input_json_delta', 'partial_json' => $json]],
+        ['type' => 'content_block_stop', 'index' => 0],
+        ['type' => 'message_stop'],
+    ])]);
+
+    expect($this->get(streamRoute('toVercelStream'))->streamedContent())
+        ->toContain('data: {"type":"tool-input-available","toolCallId":"toolu_01T1x1fJ34qAmk2tNTrN7Up6","toolName":"search_orders","input":'.$json."}\n\n");
+})->with(['{"filter":{},"tags":[],"page":1}', '{}']);
+
+test('a browser response that fails ends its stream, so a thread it was a turn of is free', function (string $response) {
+    Exceptions::fake();
+    $fake = Anthropic::fake([CreateStreamedResponse::fake(textStreamEvents(['Hello'])), CreateResponse::fake()]);
+    $thread = Anthropic::messages()->thread(['model' => 'claude-sonnet-5-6', 'max_tokens' => 1024]);
+    // held, as an exception's trace can hold it
+    $stream = $thread->sendStream(['role' => 'user', 'content' => 'Hello'])->onText(fn () => throw new RuntimeException('the cache is down'));
+    Route::get('/stream', fn () => $stream->{$response}());
+
+    $this->get('/stream')->streamedContent();
+    $thread->send(['role' => 'user', 'content' => 'And again']);
+
+    expect($fake->sent(Messages::class))->toHaveCount(2);
+})->with(['toEventStream', 'toTextStream', 'toVercelStream']);
+
 test('toVercelStream() sends a web search citation as a source, and an error as its part before [DONE]', function () {
     Exceptions::fake();
     Anthropic::fake([CreateStreamedResponse::fake(textStreamEvents(['Claude Shannon was born on April 30, 1916, in Petoskey, Michigan'], [
@@ -230,6 +259,20 @@ test('toTextStream() reports a failure and just ends', function () {
     expect($this->get(streamRoute('toTextStream'))->streamedContent())->toBe('Hello');
 
     Exceptions::assertReported(OverloadedException::class);
+});
+
+test('toTextStream() reports a stream cut off upstream, and nothing for one that ends', function () {
+    Exceptions::fake();
+    Anthropic::fake([CreateStreamedResponse::fake(textStreamEvents(['Hello'], [])), CreateStreamedResponse::fake(textStreamEvents(['Hello']))]);
+
+    expect($this->get(streamRoute('toTextStream'))->streamedContent())->toBe('Hello');
+
+    Exceptions::assertReported(fn (RuntimeException $e): bool => $e->getMessage() === 'The stream ended before the message did.');
+    Exceptions::assertReportedCount(1);
+
+    expect($this->get(streamRoute('toTextStream'))->streamedContent())->toBe('Hello');
+
+    Exceptions::assertReportedCount(1);
 });
 
 test('toVercelStream() takes a message ID, and lists a cited page once', function () {

@@ -110,9 +110,11 @@ Event::listen(function (ToolCalled $event) {
 });
 ```
 
+The event carries the whole result, a screenshot's image data included, which can be more than a queue takes (1 MB on SQS). The run stops when a listener throws or can't be queued, after the tool has run, so don't put `ShouldQueue` on one: dispatch a job from it with only the fields you need.
+
 A long run belongs in a queued job, since each turn is an API call. A retried job starts the run over and calls its tools again, so make a tool that changes data safe to repeat. An API error on the runner's own requests still throws, so the job's retry and `ThrottlesAnthropic` see it, but one that a tool's own call to Claude gets is that tool's exception, and goes to Claude as its error.
 
-The runner works over a [message thread](./threads.md), so each request after the first sends only its new messages; pass `thread: false` to send the whole history every time.
+The runner works over a [message thread](./threads.md), so each request after the first sends only its new messages; pass `thread: false` to send the whole history every time. Run over a thread of your own (`thread: $thread`) and a run Claude refuses is taken back whole, as `runTools()` on a [stored conversation](./conversations.md) does.
 
 With `stream: true` each turn comes as the package's own stream, read inside the loop: once the loop body is done with a turn, the runner reads the rest and moves on. So a turn can't be handed to `toEventStream()` or the other browser responses, which read their stream after the controller returns. To stream a whole run to the browser, read every turn inside one response:
 

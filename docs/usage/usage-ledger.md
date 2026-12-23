@@ -24,7 +24,7 @@ Every non-streamed Messages answer, every stream once it ends (or is dropped, wi
 
 Rows are written by a queued listener (`ANTHROPIC_LEDGER_QUEUE` picks the queue), and a batch's poll job writes its results itself, in chunks. Writing is best effort: a row that fails is reported, and never fails the call or the batch. The same goes for a call or a stream whose row can't be queued because the queue is down. Token counts and errors write nothing, and neither does a stream you never read. With the ledger off, nothing touches the database. `duration_ms` covers the whole attempt for a non-streamed call, and from the headers to the end for a stream.
 
-Batch results you read by hand through `Anthropic::batches()->results()` aren't recorded; send the batch with `Anthropic::batch()` for that.
+Batch results you read by hand through `Anthropic::batches()->results()` aren't recorded; send the batch with `Anthropic::batch()` for that. Neither is a stream you ask for through [`Anthropic::request()`](./raw-requests.md), whose events only your code reads: use `createStreamed()` for one.
 
 ## Billing calls to someone
 

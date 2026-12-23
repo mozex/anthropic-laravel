@@ -189,7 +189,7 @@ class Conversation extends Model
             // never matched its schema costs the run its last reply alone: the calls it had answered ran, so its turns stay,
             // their results waiting for a run without a message; a run that had none takes its message back
             if ($reply->stop_reason === 'refusal' || (MessageThread::discards($reply) && ! $this->isNew($thread->lastMessage()))) {
-                $thread->restore($unrun->toArray());
+                $thread->rewindTo($unrun);
             }
 
             return $reply;

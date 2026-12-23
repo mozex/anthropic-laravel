@@ -27,7 +27,9 @@ class Schema
             return ClientSchema::format($schema);
         }
 
-        return ['type' => 'json_schema', 'schema' => ClientSchema::sanitize(self::of($schema))];
+        $sent = is_array($schema) && $schema !== [] && self::isRules($schema) ? RulesSchema::of($schema, sent: true) : self::of($schema);
+
+        return ['type' => 'json_schema', 'schema' => ClientSchema::sanitize($sent)];
     }
 
     /**
@@ -44,7 +46,7 @@ class Schema
 
         return match (true) {
             is_string($schema) => ClientSchema::of($schema),
-            $schema instanceof Type => $schema->toArray(),
+            $schema instanceof Type => self::withNulls($schema->toArray()),
             self::isSchema($schema) => $schema,
             self::isProperties($schema) => self::object($schema),
             default => RulesSchema::of($schema),
@@ -94,7 +96,25 @@ class Schema
     private static function object(array $properties): array
     {
         /** @var array<string, Type> $properties */
-        return JsonSchema::object($properties)->toArray();
+        return self::withNulls(JsonSchema::object($properties)->toArray());
+    }
+
+    /**
+     * A builder's schema with null among the values of each nullable enum, which `->nullable()->enum([...])` leaves out: as
+     * it's written, no value but the listed ones passes, null neither.
+     *
+     * @template TKey of array-key
+     *
+     * @param  array<TKey, mixed>  $schema
+     * @return array<TKey, mixed>
+     */
+    private static function withNulls(array $schema): array
+    {
+        if (is_array($schema['enum'] ?? null) && is_array($schema['type'] ?? null) && array_is_list($schema['type']) && in_array('null', $schema['type'], true) && ! in_array(null, $schema['enum'], true)) {
+            $schema['enum'] = [...$schema['enum'], null];
+        }
+
+        return array_map(fn (mixed $child): mixed => is_array($child) ? self::withNulls($child) : $child, $schema);
     }
 
     /**

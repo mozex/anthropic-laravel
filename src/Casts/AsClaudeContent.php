@@ -10,8 +10,8 @@ use Illuminate\Database\Eloquent\Model;
 /**
  * Claude content kept as JSON text in a `longText` column, never a `json` one (whose database can reorder the keys, and
  * a request whose bytes change misses the prompt cache): set as the content, a block list or a string, read back
- * decoded. An empty object reads as `[]`; sending it back through a message thread puts `{}` back where the API needs
- * it.
+ * decoded into plain arrays, where an empty object reads as `[]`. A conversation's turns are sent from the JSON text
+ * itself, so they keep each `{}`; content you read here and send yourself doesn't, inside a tool call's input.
  *
  * @implements CastsAttributes<mixed, mixed>
  */

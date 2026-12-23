@@ -16,8 +16,8 @@ use ReflectionProperty;
 use UnitEnum;
 
 /**
- * A JSON schema from a validation-rules array, for the rules it can say: `required`, `nullable`, `string`, `integer`,
- * `numeric`, `decimal`, `boolean`, `accepted`, `array` (with its keys), `email`, `url`, `uuid`, `ipv4`, `ipv6`,
+ * A JSON schema from a validation-rules array, for the rules it can say: `required`, `present`, `nullable`, `string`,
+ * `integer`, `numeric`, `decimal`, `boolean`, `accepted`, `declined`, `array` (with its keys), `email`, `url`, `uuid`, `ipv4`, `ipv6`,
  * `date_format:Y-m-d`, `in:`, `Rule::in()`, `Rule::enum()`, `min`, `max`, `between`, `size` and `regex`, with
  * `address.city` and `tags.*` nesting. A rule it can't say (`exists`, a custom rule, a regex the API can't compile)
  * stays out of the schema; the reply is still checked against every rule.
@@ -33,9 +33,12 @@ class RulesSchema
 
     /**
      * @param  array<array-key, mixed>  $rules
+     * @param  bool  $sent  what Claude writes structured output to, which asks for a `nullable` field, null or not: it can
+     *                      skip an optional property whose value the input has. The check of a reply, and a tool's input,
+     *                      let one be missing, as Laravel does.
      * @return array<string, mixed>
      */
-    public static function of(array $rules): array
+    public static function of(array $rules, bool $sent = false): array
     {
         if ($rules === []) {
             throw new InvalidArgumentException('A rules array needs at least one field to make a schema of.');
@@ -47,7 +50,7 @@ class RulesSchema
             $tree = self::insert($tree, self::path((string) $field), self::rules((string) $field, $fieldRules));
         }
 
-        return self::object($tree);
+        return self::object($tree, $sent);
     }
 
     /**
@@ -97,16 +100,16 @@ class RulesSchema
      * @param  array<array-key, mixed>  $children
      * @return array<string, mixed>
      */
-    private static function object(array $children): array
+    private static function object(array $children, bool $sent): array
     {
         $properties = [];
         $required = [];
 
         foreach ($children as $name => $node) {
             $node = is_array($node) ? $node : [];
-            $properties[(string) $name] = self::schema($node);
+            $properties[(string) $name] = self::schema($node, $sent);
 
-            if (self::isRequired($node)) {
+            if (self::isRequired($node) || ($sent && self::isAskedFor($node))) {
                 $required[] = (string) $name;
             }
         }
@@ -115,17 +118,32 @@ class RulesSchema
     }
 
     /**
-     * Whether a field must be there: `required` on it, or on a field inside it (Laravel fails `address.city` when
-     * `address` is missing or null).
+     * Whether a field must be there: a rule Laravel fails when it's missing, on it or on a field inside it.
      *
      * @param  array<array-key, mixed>  $node
      */
     private static function isRequired(array $node): bool
     {
-        if (in_array('required', self::names($node), true)) {
-            return true;
-        }
+        return ($node['optional'] ?? false) !== true
+            && (array_intersect(['required', 'accepted', 'declined', 'present'], self::names($node)) !== [] || self::holdsRequired($node));
+    }
 
+    /**
+     * Whether Laravel fails a null, `nullable` or not: a rule of the field's own that does, or a field inside it that must be
+     * there (`address.city` is missing when `address` is null).
+     *
+     * @param  array<array-key, mixed>  $node
+     */
+    private static function refusesNull(array $node): bool
+    {
+        return array_intersect(['required', 'accepted', 'declined'], self::names($node)) !== [] || self::holdsRequired($node);
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $node
+     */
+    private static function holdsRequired(array $node): bool
+    {
         foreach (is_array($node['children'] ?? null) ? $node['children'] : [] as $name => $child) {
             if ($name !== '*' && is_array($child) && self::isRequired($child)) {
                 return true;
@@ -136,19 +154,33 @@ class RulesSchema
     }
 
     /**
+     * Whether a field that can be null is one Claude is asked for: `nullable`, with no rule that passes it only when it's
+     * missing.
+     *
+     * @param  array<array-key, mixed>  $node
+     */
+    private static function isAskedFor(array $node): bool
+    {
+        $names = self::names($node);
+
+        return in_array('nullable', $names, true) && ($node['optional'] ?? false) !== true
+            && array_filter($names, fn (string $name): bool => in_array($name, ['sometimes', 'filled'], true) || str_starts_with($name, 'missing')) === [];
+    }
+
+    /**
      * @param  array<array-key, mixed>  $node
      * @return array<array-key, mixed>
      */
-    private static function schema(array $node): array
+    private static function schema(array $node, bool $sent): array
     {
         $rules = is_array($node['rules'] ?? null) ? array_values($node['rules']) : [];
         $children = is_array($node['children'] ?? null) ? $node['children'] : [];
         $keys = self::keys($rules);
 
         // `array:color,size` takes those keys alone: an object, each key with the `.*` rules, which Laravel applies to
-        // the keys present, so a `required` among them requires none
+        // the keys present, so none of them requires a key
         if ($keys !== []) {
-            $each = is_array($children['*'] ?? null) ? self::withoutRequired($children['*']) : [];
+            $each = is_array($children['*'] ?? null) ? [...$children['*'], 'optional' => true] : [];
             unset($children['*']);
             $children = array_replace(array_fill_keys($keys, $each), $children);
         }
@@ -157,8 +189,8 @@ class RulesSchema
         $type = self::type($names);
 
         $schema = match (true) {
-            isset($children['*']) => ['type' => 'array', 'items' => self::schema(is_array($children['*']) ? $children['*'] : [])],
-            $children !== [] => self::object($children),
+            isset($children['*']) => ['type' => 'array', 'items' => self::schema(is_array($children['*']) ? $children['*'] : [], $sent)],
+            $children !== [] => self::object($children, $sent),
             default => ['type' => $type ?? 'string'],
         };
 
@@ -173,8 +205,8 @@ class RulesSchema
             $schema = self::withEnum($schema, $type === null && $children === []);
         }
 
-        // Laravel's `required` fails a null, on the field or on one inside it, so it wins over `nullable`
-        if (in_array('nullable', $names, true) && ! self::isRequired($node) && is_string($schema['type'])) {
+        // a rule that fails a null, on the field or for one inside it, wins over `nullable`
+        if (in_array('nullable', $names, true) && ! self::refusesNull($node) && is_string($schema['type'])) {
             $schema['type'] = [$schema['type'], 'null'];
 
             if (is_array($schema['enum'] ?? null)) {
@@ -183,17 +215,6 @@ class RulesSchema
         }
 
         return $schema;
-    }
-
-    /**
-     * @param  array<array-key, mixed>  $node
-     * @return array<array-key, mixed>
-     */
-    private static function withoutRequired(array $node): array
-    {
-        $rules = is_array($node['rules'] ?? null) ? $node['rules'] : [];
-
-        return [...$node, 'rules' => array_values(array_filter($rules, fn (mixed $rule): bool => $rule !== 'required'))];
     }
 
     /**
@@ -287,7 +308,7 @@ class RulesSchema
             in_array('decimal', $names, true) => 'string',
             in_array('integer', $names, true) || in_array('int', $names, true) => 'integer',
             in_array('numeric', $names, true) => 'number',
-            in_array('boolean', $names, true) || in_array('bool', $names, true) || in_array('accepted', $names, true) => 'boolean',
+            in_array('boolean', $names, true) || in_array('bool', $names, true) || in_array('accepted', $names, true) || in_array('declined', $names, true) => 'boolean',
             in_array('array', $names, true) || in_array('list', $names, true) => 'array',
             in_array('string', $names, true) => 'string',
             default => null,
@@ -357,6 +378,7 @@ class RulesSchema
 
         return match ($name) {
             'accepted' => ['enum' => [true]],
+            'declined' => ['enum' => [false]],
             'email' => ['format' => 'email'],
             'url', 'active_url' => ['format' => 'uri'],
             'uuid' => ['format' => 'uuid'],

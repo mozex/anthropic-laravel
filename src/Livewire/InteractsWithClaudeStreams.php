@@ -25,13 +25,18 @@ trait InteractsWithClaudeStreams
     {
         $text = '';
 
-        foreach ($stream->text() as $delta) {
-            $first = $text === '';
-            $text .= $delta;
+        try {
+            foreach ($stream->text() as $delta) {
+                $first = $text === '';
+                $text .= $delta;
 
-            $this->stream(to: $to, content: $replace ? $text : $delta, replace: $replace || $first);
+                $this->stream(to: $to, content: $replace ? $text : $delta, replace: $replace || $first);
+            }
+
+            return $stream->finalText();
+        } finally {
+            // a stream that failed ends here, and frees the thread or conversation it's a turn of
+            $stream->close();
         }
-
-        return $stream->finalText();
     }
 }

@@ -28,26 +28,28 @@ The turn is in progress until that stream ends or is dropped, and its reply is r
 
 ## Across requests
 
-A thread lives as long as its PHP object. To carry a conversation from one request or job to the next, keep its `parameters()`, which hold the fields and the whole history as plain arrays, and build a new thread from them. Leave `tools` out of what you cache: a `Tool` holds a closure, which no cache store can serialize. Pass the tools again instead:
+A thread lives as long as its PHP object. To carry a conversation from one request or job to the next, keep its state as JSON, and `restore()` it on a new thread:
 
 ```php
 use Anthropic\Laravel\Facades\Anthropic;
-use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Cache;
 
-Cache::put("support-chat:{$user->id}", Arr::except($thread->parameters(), 'tools'), now()->addHour());
+Cache::put("support-chat:{$user->id}", json_encode($thread->toArray()), now()->addHour());
 
-$thread = Anthropic::messages()->thread([
-    ...Cache::get("support-chat:{$user->id}", ['model' => 'claude-sonnet-5-6', 'max_tokens' => 1024]),
-    'tools' => $tools,
-]);
+$thread = Anthropic::messages()->thread(['model' => 'claude-sonnet-5-6', 'max_tokens' => 1024, 'tools' => $tools]);
+
+if ($state = Cache::get("support-chat:{$user->id}")) {
+    $thread->restore($state);
+}
 ```
 
-The rebuilt thread's first turn sends that history once, as a new thread, costing what a plain `create()` would, and later turns in the same process continue from there. A streamed turn's reply is only recorded when its stream ends, which for `toEventStream()` is after your controller returns, so save it from the stream's `onEnd()` (it runs after the thread records the reply):
+The restored thread goes on from its last reply, so its next turn still sends only the new messages. The API keeps a thread for a few minutes after its last reply, an hour at most, and once it's gone, that turn sends the whole history as a new one. Keep the JSON text itself: decoded into arrays and encoded again, an empty object inside a tool call comes back as an empty list, and the API can then refuse the thinking that follows it. `parameters()` holds plain arrays, so it has the same limit.
+
+A streamed turn's reply is only recorded when its stream ends, which for `toEventStream()` is after your controller returns, so save it from the stream's `onEnd()` (it runs after the thread records the reply):
 
 ```php
 return $thread->sendStream(['role' => 'user', 'content' => $request->input('message')])
-    ->onEnd(fn () => Cache::put("support-chat:{$user->id}", Arr::except($thread->parameters(), 'tools'), now()->addHour()))
+    ->onEnd(fn () => Cache::put("support-chat:{$user->id}", json_encode($thread->toArray()), now()->addHour()))
     ->toEventStream();
 ```
 
@@ -63,7 +65,7 @@ A refusal isn't recorded, its message is taken back, and the next turn starts a 
 $continuing = $thread->previousMessageId() !== null;
 $reply = $thread->send($message);
 
-if ($continuing && $reply->stop_reason === 'refusal' && config('anthropic.fallback_models') !== []) {
+if ($continuing && $reply->stop_reason === 'refusal' && ! empty(config('anthropic.fallback_models'))) {
     $reply = $thread->send($message);
 }
 ```

@@ -50,6 +50,20 @@ The Files API is generally available. If you put `files-api-2025-04-14` in `conf
 
 This release requires `mozex/anthropic-php` 1.17. Read its [upgrade notes](https://github.com/mozex/anthropic-php/blob/main/UPGRADING.md#to-1170) as well.
 
+### Nullable Fields Of Rules Are Asked For
+
+**Likelihood Of Impact: Medium**
+
+With a rules array, `structured()` asks Claude for every `nullable` field, with `null` for one it has nothing for, where Claude could leave the field out even when your input had its value. So `validated()` can hold a key with `null` that used to be missing: `$data['seats'] ?? 1` reads the same, `array_key_exists('seats', $data)` doesn't. `sometimes|nullable` keeps a field optional. A nullable parameter of a class is asked for too, as the client's notes say.
+
+Three rules changed with it. A field with `accepted`, `declined` or `present` is required, since Laravel fails a reply without it. `declined` makes the field a boolean that's `false`. And a `nullable` field with `in:`, `Rule::in()` or `Rule::enum()`, or a `->nullable()->enum([...])` of the schema builder, works, where the API answered it with a 400.
+
+### A Browser Response Closes Its Stream
+
+**Likelihood Of Impact: Low**
+
+`toEventStream()`, `toTextStream()` and `toVercelStream()` close the stream once they're done with it, failed or not, and so do the Livewire trait and a `broadcastTo()` that fails. Read the message in `onMessage()` or `onEnd()`, or with `finalMessage()` after a stream that ended, all of which work as before. `toTextStream()` also reports a stream that's cut off, which it used to end without a word.
+
 ### structured() Tries A Failed Schema And A Paused Turn Again
 
 **Likelihood Of Impact: Low**

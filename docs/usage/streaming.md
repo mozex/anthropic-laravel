@@ -75,7 +75,7 @@ On the frontend, pass `glue: ""`. The hook joins the parts it gets with a space 
 const { message } = useEventStream(`/conversations/${id}/reply`, { glue: '' });
 ```
 
-`toEventStream()` puts every line of a delta on its own `data:` line, so a newline in Claude's answer arrives as a newline. If the stream fails, or ends before Claude's message does, that's reported and an `error` event goes out. It carries the API's error type and message, never another exception's message. The hook passes that event to your `onError` (its JSON in `event.data`) and closes, so `onComplete` doesn't run. The `</stream>` marker follows, unless PHP itself dies first. That matters: a plain `EventSource` reconnects when a stream just stops, which runs the route again and bills the call twice. `toTextStream()` has no way to say it failed: it just ends.
+`toEventStream()` puts every line of a delta on its own `data:` line, so a newline in Claude's answer arrives as a newline. If the stream fails, or ends before Claude's message does, that's reported and an `error` event goes out. It carries the API's error type and message, never another exception's message. Either way the stream is closed once the response is done with it, so a thread or a stored conversation it was a turn of is free for the next one. The hook passes that event to your `onError` (its JSON in `event.data`) and closes, so `onComplete` doesn't run. The `</stream>` marker follows, unless PHP itself dies first. That matters: a plain `EventSource` reconnects when a stream just stops, which runs the route again and bills the call twice. `toTextStream()` has no way to tell the browser it failed: it just ends, and the failure is only reported.
 
 None of the three says Claude refused: the text stops, and the reply's `stop_reason` is `refusal`. Check it in `onMessage()` and mark the reply in your database, so the UI can drop it. With [`ANTHROPIC_FALLBACK_MODELS`](./messages.md) set, a refused stream goes on with the fallback instead, usually from the refused model's last word. When the API doesn't let the fallback carry on, its answer starts over after the partial one, and the browser gets both. The stream doesn't say which happened.
 
@@ -128,6 +128,8 @@ useEcho(`chat.${id}`, ['.claude.delta', '.claude.fallback', '.claude.done', '.cl
     // event.text and event.sequence; a sequence of 0 starts the reply over, as a retried job does
 });
 ```
+
+`useEcho` listens on a private channel, so pass a `PrivateChannel`, as above, and authorize it in `routes/channels.php`. A plain string is a public channel: `broadcastTo('chat.7')` sends the reply where anyone who knows the name can listen, and `useEcho` hears nothing.
 
 The names start with a dot because they aren't event classes. The 50 milliseconds are checked as each event arrives, so a stretch where nothing arrives (Claude thinking with its thinking omitted) sends nothing until the next one. `broadcastTo()` reads the stream to its end. To stop one partway, iterate `$stream->text()` yourself and `break`, as below.
 

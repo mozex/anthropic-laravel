@@ -78,6 +78,9 @@ class StreamResponse extends MessagesStreamResponse
             } catch (Throwable $e) {
                 report($e);
                 $this->send(self::event('error', json_encode(self::error($e), self::JSON)));
+            } finally {
+                // nobody reads on: a stream left half read ends here, and frees the thread or conversation it's a turn of
+                $this->close();
             }
 
             if ($endStreamWith !== '') {
@@ -87,7 +90,8 @@ class StreamResponse extends MessagesStreamResponse
     }
 
     /**
-     * The text as a plain stream of its deltas.
+     * The text as a plain stream of its deltas. It has no way to tell the browser of a failure, so one only gets
+     * reported, as does a stream that ends before the message does.
      */
     public function toTextStream(): StreamedResponse
     {
@@ -100,9 +104,14 @@ class StreamResponse extends MessagesStreamResponse
 
                     $this->send($delta);
                 }
+
+                if (! $this->completed()) {
+                    report(new RuntimeException(self::CUT_OFF));
+                }
             } catch (Throwable $e) {
-                // A plain text stream has no way to say it failed: it ends.
                 report($e);
+            } finally {
+                $this->close();
             }
         }, 200, ['Content-Type' => 'text/plain; charset=utf-8', 'Cache-Control' => 'no-cache', 'X-Accel-Buffering' => 'no']);
     }
@@ -140,6 +149,8 @@ class StreamResponse extends MessagesStreamResponse
             } catch (Throwable $e) {
                 report($e);
                 $this->send(self::part(['type' => 'error', 'errorText' => self::error($e)['message']]));
+            } finally {
+                $this->close();
             }
 
             $this->send("data: [DONE]\n\n");
@@ -226,6 +237,7 @@ class StreamResponse extends MessagesStreamResponse
         } catch (Throwable $e) {
             $flush();
             $send('claude.error', self::error($e), true);
+            $this->close();
 
             throw $e;
         }
@@ -347,7 +359,7 @@ class StreamResponse extends MessagesStreamResponse
             unset($open[$index]);
 
             if ($kind === 'tool-input') {
-                yield ['type' => 'tool-input-available', 'toolCallId' => $id, 'toolName' => $name, 'input' => ($this->currentMessage()?->content[$index]->input ?? []) ?: new ArrayObject];
+                yield ['type' => 'tool-input-available', 'toolCallId' => $id, 'toolName' => $name, 'input' => ($this->currentMessage()?->content[$index] ?? null)?->toArray()['input'] ?? new ArrayObject];
             } elseif ($started) {
                 yield ['type' => "{$kind}-end", 'id' => $id];
             }

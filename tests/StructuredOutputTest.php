@@ -11,6 +11,7 @@ use Anthropic\Schema\Schema as ClientSchema;
 use Anthropic\Testing\Blocks;
 use Illuminate\JsonSchema\JsonSchema;
 use Illuminate\JsonSchema\Types\AnyOfType;
+use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
 use Tests\TestCase;
 
@@ -238,6 +239,36 @@ test('nullable lets an enum be null, and required wins over it', function () {
         ->and($properties['age'])->toBe(['type' => 'integer']);
 });
 
+test('a nullable field is asked for in what is sent, and can be missing from a reply', function () {
+    $rules = ['seats' => 'nullable|integer', 'status' => 'nullable|in:draft,sent', 'note' => 'sometimes|nullable|string', 'site' => 'nullable|filled|url', 'gone' => 'nullable|missing_if:seats,1', 'size' => 'integer'];
+    $fake = Anthropic::fake([structuredReply('{"seats": null}')]);
+
+    expect(Anthropic::messages()->structured(structuredRequest(), $rules))->toBe(['seats' => null]);
+
+    $sent = $fake->sent(Messages::class)[0]->args()[0]['output_config']['format']['schema'];
+
+    // null is a value of the field's for these two alone: `filled` and `missing_if` fail one, and `sometimes` says it can be left out
+    expect($sent['required'])->toBe(['seats', 'status'])
+        ->and($sent['properties']['seats'])->toBe(['type' => ['integer', 'null']])
+        // the API refuses an enum beside a list of types
+        ->and($sent['properties']['status'])->toBe(['enum' => ['draft', 'sent', null]])
+        ->and(Schema::of($rules)['required'])->toBe([]);
+});
+
+test('a tool with rules takes a call without its nullable fields', function () {
+    $tool = Anthropic::tool(fn (array $input): string => 'done', name: 'save_note', options: ['input_schema' => ['note' => 'required|string', 'units' => 'nullable|string']]);
+
+    expect($tool->toArray()['input_schema']['required'])->toBe(['note'])
+        ->and($tool->call(['note' => 'x']))->toBe('done');
+});
+
+test('a nullable enum of the schema builder takes null', function () {
+    $schema = ['plan' => JsonSchema::string()->enum(['free', 'paid'])->nullable()->required(), 'items' => JsonSchema::array()->items(JsonSchema::integer()->enum([1, 2])->nullable())];
+
+    expect(Schema::format($schema)['schema']['properties'])->toBe(['plan' => ['enum' => ['free', 'paid', null]], 'items' => ['items' => ['enum' => [1, 2, null]], 'type' => 'array']])
+        ->and(ClientSchema::errors(['plan' => null], Schema::of($schema)))->toBe([]);
+});
+
 test('rules with arguments and fluent rules give their type', function () {
     $properties = Schema::of([
         'address' => 'required|array:street,city',
@@ -396,6 +427,25 @@ test('rules give the schema the validator agrees with', function (array $rules, 
     'an array in, cast to its items' => [['ids' => 'required|array|in:1,2', 'ids.*' => 'integer'], ['ids' => ['type' => 'array', 'items' => ['type' => 'integer', 'enum' => [1, 2]]]]],
     'a boolean in' => [['agreed' => 'boolean|in:1'], ['agreed' => ['type' => 'boolean', 'enum' => [true]]]],
     'accepted' => [['terms' => 'accepted'], ['terms' => ['type' => 'boolean', 'enum' => [true]]]],
+    'declined, null or not' => [['ads' => 'nullable|declined'], ['ads' => ['type' => 'boolean', 'enum' => [false]]]],
+    'a nullable parent of fields that can be missing or null' => [['address' => 'nullable|array', 'address.city' => 'nullable|string'], ['address' => [
+        'type' => ['object', 'null'],
+        'properties' => ['city' => ['type' => ['string', 'null']]],
+        'required' => [],
+        'additionalProperties' => false,
+    ]]],
+    'a nullable parent of a field that must be present' => [['address' => 'nullable|array', 'address.city' => 'present|nullable|string'], ['address' => [
+        'type' => 'object',
+        'properties' => ['city' => ['type' => ['string', 'null']]],
+        'required' => ['city'],
+        'additionalProperties' => false,
+    ]]],
+    'array keys whose rules would require them' => [['terms' => 'required|array:sms,mail', 'terms.*' => 'accepted'], ['terms' => [
+        'type' => 'object',
+        'properties' => ['sms' => ['type' => 'boolean', 'enum' => [true]], 'mail' => ['type' => 'boolean', 'enum' => [true]]],
+        'required' => [],
+        'additionalProperties' => false,
+    ]]],
     'a nullable parent of a required field' => [['address' => 'nullable|array', 'address.city' => 'required|string'], ['address' => [
         'type' => 'object',
         'properties' => ['city' => ['type' => 'string']],
@@ -416,6 +466,13 @@ test('rules give the schema the validator agrees with', function (array $rules, 
     'an array in on nullable items' => [['ids' => 'array|in:0.5,1.0', 'ids.*' => 'nullable|numeric'], ['ids' => ['type' => 'array', 'items' => ['type' => ['string', 'null'], 'enum' => ['0.5', '1.0', null]]]]],
     'decimal places the wrong way round' => [['price' => 'decimal:3,1'], ['price' => ['type' => 'string']]],
 ]);
+
+test('a field Laravel fails when it is missing is required', function () {
+    $rules = ['terms' => 'accepted', 'ads' => 'declined', 'note' => 'present|nullable|string', 'more.agreed' => 'accepted', 'size' => 'string'];
+
+    expect(Schema::of($rules)['required'])->toBe(['terms', 'ads', 'note', 'more'])
+        ->and(array_keys(Validator::make([], $rules)->errors()->toArray()))->toBe(['terms', 'ads', 'note', 'more.agreed']);
+});
 
 test('an in rule no value of its field type can meet throws', function () {
     expect(fn () => Schema::of(['agreed' => 'boolean|in:yes']))->toThrow(InvalidArgumentException::class, 'allows no value of its field');

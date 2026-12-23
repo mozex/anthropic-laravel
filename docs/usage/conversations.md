@@ -87,7 +87,7 @@ Each turn locks its conversation on the cache, so a second request for the same 
 $branch = $conversation->fork(at: 4);
 ```
 
-`fork()` makes a new conversation with this one's fields and history, or its first four messages with `at:`, its `forked_from_id` pointing back. Its first turn starts on its own, a new thread in thread mode.
+`fork()` makes a new conversation with this one's fields and history, or its first four messages with `at:`, its `forked_from_id` pointing back. Its first turn starts on its own, a new thread in thread mode. Between a tool call and its results, `at:` leaves the call waiting, so the branch's next message has to be the `tool_result` blocks answering it: the API refuses anything else.
 
 ## Pruning
 

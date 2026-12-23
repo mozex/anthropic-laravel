@@ -15,7 +15,7 @@ Anthropic::budget('user:'.$request->user()->id)->perDay(200_000)->enforce();
 $reply = Anthropic::messages()->create([...]);
 ```
 
-After `enforce()`, every Messages call and batch in the request or job, and the jobs it dispatches, is charged as it's billed. Once the budget is used up, the next one is refused with `Anthropic\Laravel\Exceptions\BudgetExceeded`. A stream is charged when it ends, and a batch when its poll job reads the results. Token counts go through and cost nothing. `perMinute()`, `perHour()` and `perDay()` set the window.
+After `enforce()`, every Messages call and batch in the request or job, and the jobs it dispatches, is charged as it's billed. Once the budget is used up, the next one is refused with `Anthropic\Laravel\Exceptions\BudgetExceeded`. A stream is charged when it ends, and a batch when its poll job reads the results. Token counts go through and cost nothing. A stream you ask for through [`Anthropic::request()`](./raw-requests.md) is refused once the budget is used up but never charged, since a raw stream's usage isn't read, so stream with `createStreamed()`. `perMinute()`, `perHour()` and `perDay()` set the window.
 
 You can enforce more than one budget: a user's per-minute and per-day budgets, or a user's and their team's. Each call is charged to all of them and refused once any one is used up. Enforcing the same key and window again replaces the earlier one.
 
