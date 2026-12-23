@@ -50,7 +50,7 @@ class ExportOrders
 
 Name the job in that text and say that it's still running. Nothing in it should read like an outcome.
 
-Put the wait tool beside your own, when the conversation starts and on every run. Claude calls it when it has nothing to do until a result comes:
+Put the wait tool beside your own on every run. Claude calls it when it has nothing to do until a result comes:
 
 ```php
 use Anthropic\Tools\WaitTool;
@@ -59,6 +59,18 @@ $conversation->runTools([new ExportOrders($conversation), WaitTool::class], $req
 ```
 
 This tool is passed as an object because it needs its conversation. One that doesn't can go in by class name.
+
+The first run stores the tools' definitions with the conversation. If yours begins with a plain `send()`, give it the tools as it starts, since a [threaded](./conversations.md) one can't get others later. Class names don't work there, so pass objects:
+
+```php
+use Anthropic\Laravel\Facades\Anthropic;
+
+$conversation = $user->startClaudeConversation([
+    'model' => 'claude-opus-5-6',
+    'max_tokens' => 4096,
+    'tools' => [Anthropic::tool(ExportOrders::class), new WaitTool],
+]);
+```
 
 The run ends while the export goes on, so no worker waits for it. `$conversation->runningCalls()` lists what's still going, for a "working on it" line in your UI.
 
