@@ -14,7 +14,7 @@ This release requires `mozex/anthropic-php` 1.18. Read its [upgrade notes](https
 
 **Likelihood Of Impact: Very Low**
 
-A tool call that was cut before its input was whole, at `max_tokens` for example, no longer sends a `tool-input-available` part. It went out with an empty input, which a client-side tool then ran on.
+A tool call that was cut partway through its input, at `max_tokens` for example, no longer sends a `tool-input-available` part. It went out with an empty input, which a client-side tool then ran on.
 
 ## To 1.17.0
 
