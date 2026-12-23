@@ -700,63 +700,149 @@ test('the migration is published under its own tag, and a cache store that canno
         ->and(fn () => Conversation::start(conversationParameters(), mode: 'stateless'))->toThrow(InvalidArgumentException::class, "A conversation's mode is replay or thread, [stateless] given.");
 });
 
-test('a refusal takes a turn still waiting off the conversation too, so later turns don\'t send what was refused', function (string $mode, Closure $first, Closure $refused) {
+/**
+ * A reply that calls `get_time`, its other blocks before the call.
+ *
+ * @param  list<array<string, mixed>>  $before
+ */
+function conversationCall(string $id, string $call = 'toolu_01A09q90qw90lq917835lq9', array $before = []): CreateResponse
+{
+    return CreateResponse::fake(['id' => $id, 'stop_reason' => 'tool_use', 'content' => [...$before, Blocks::toolUse('get_time', [], $call)]]);
+}
+
+function conversationRefusal(): CreateResponse
+{
+    return CreateResponse::fake(['id' => 'msg_01Aq9w938a90dw8q', 'stop_reason' => 'refusal', 'content' => []]);
+}
+
+/**
+ * A reply whose stream is dropped after its first text.
+ */
+function conversationCutStream(): StreamResponse
+{
+    return CreateStreamedResponse::fake([
+        ['type' => 'message_start', 'message' => ['id' => 'msg_011CgZT9wyRuVTS1vFiVBniU', 'type' => 'message', 'role' => 'assistant', 'content' => [], 'model' => 'claude-haiku-4-5', 'stop_reason' => null, 'stop_sequence' => null, 'usage' => ['input_tokens' => 25, 'output_tokens' => 1]]],
+        ['type' => 'content_block_start', 'index' => 0, 'content_block' => Blocks::text('Let me check.')],
+        ['type' => 'content_block_stop', 'index' => 0],
+    ]);
+}
+
+test('a refusal takes the unfinished exchange before it off the conversation, whole, so later turns go through', function (string $mode, array $replies, Closure $turns) {
     $tools = [Anthropic::tool(fn (): string => '12:00', name: 'get_time')];
-    $call = fn (string $id): CreateResponse => CreateResponse::fake(['id' => $id, 'stop_reason' => 'tool_use', 'content' => [Blocks::toolUse('get_time', [], 'toolu_01A09q90qw90lq917835lq9')]]);
-    $refusal = CreateResponse::fake(['id' => 'msg_011CgZT9zeQfqX2AGTJXoTEF', 'stop_reason' => 'refusal', 'content' => []]);
-    [$replies, $streamed, $kept] = $first($call);
-    Anthropic::fake([...$replies, $streamed ? CreateStreamedResponse::fake($refusal) : $refusal, conversationAnswer()]);
-    // the history a conversation starts with is the app's, its last turn waiting too
+    // a stream reads once, so each mode gets its own
+    Anthropic::fake([...array_map(fn (mixed $reply): mixed => $reply instanceof Closure ? $reply() : $reply, $replies), conversationAnswer()]);
+    // the history a conversation starts with is the app's
     $started = [['role' => 'user', 'content' => 'Hello'], ['role' => 'assistant', 'content' => 'Hello!']];
     $conversation = Conversation::start([...conversationParameters(), 'messages' => $started, 'tools' => $tools], mode: $mode);
-    rescue(fn () => $conversation->runTools($tools, 'What time is it?'), report: false);
-    $waiting = $conversation->messages()->count();
 
-    expect($refused($conversation, $tools)->stop_reason)->toBe('refusal');
+    expect($turns($conversation, $tools)->stop_reason)->toBe('refusal')
+        ->and($conversation->messages()->count())->toBe(2);
 
     Conversation::query()->findOrFail($conversation->id)->send('And again');
     $requests = conversationRequests();
     $next = end($requests);
 
-    expect($waiting)->toBeGreaterThan(3)
-        ->and(array_column($next['messages'], 'role'))->toBe($kept)
-        ->and(array_slice($next['messages'], 0, 3))->toBe([...$started, ['role' => 'user', 'content' => 'What time is it?']])
-        ->and(end($next['messages']))->toBe(['role' => 'user', 'content' => 'And again'])
+    expect($requests)->toHaveCount(count($replies) + 1)
+        ->and($next['messages'])->toBe([...$started, ['role' => 'user', 'content' => 'And again']])
         ->and($next['thread'] ?? null)->toBe($mode === Conversation::THREAD ? ['type' => 'create'] : null);
-})->with([Conversation::REPLAY, Conversation::THREAD])->with([
-    // a run that failed left its results waiting; what went on from them was refused
-    'runTools()' => [fn (Closure $call): array => [[$call('msg_011CgZT9wyRuVTS1vFiVBniU'), OverloadedException::fake()], false, ['user', 'assistant', 'user', 'user']], fn (Conversation $conversation, array $tools) => $conversation->runTools($tools)],
-    'send()' => [fn (Closure $call): array => [[$call('msg_011CgZT9wyRuVTS1vFiVBniU'), OverloadedException::fake()], false, ['user', 'assistant', 'user', 'user']], fn (Conversation $conversation) => $conversation->send('Go on')],
-    'stream()' => [fn (Closure $call): array => [[$call('msg_011CgZT9wyRuVTS1vFiVBniU'), OverloadedException::fake()], true, ['user', 'assistant', 'user', 'user']], fn (Conversation $conversation) => $conversation->stream()->finalMessage()],
-    // only the last round goes, a tool that ran before it stays with its result
-    'after two rounds' => [fn (Closure $call): array => [[$call('msg_011CgZT9wyRuVTS1vFiVBniU'), $call('msg_01XFDUDYJgAACzvnptvVoYEL'), OverloadedException::fake()], false, ['user', 'assistant', 'user', 'assistant', 'user', 'user']], fn (Conversation $conversation, array $tools) => $conversation->runTools($tools)],
-    // composed: the pause_turn page's flow, paused twice
-    'a paused turn' => [fn (Closure $call): array => [[
-        CreateResponse::fake(['id' => 'msg_011CgZT9wyRuVTS1vFiVBniU', 'stop_reason' => 'pause_turn', 'content' => [Blocks::serverToolUse(), Blocks::webSearchToolResult()]]),
-        CreateResponse::fake(['id' => 'msg_01XFDUDYJgAACzvnptvVoYEL', 'stop_reason' => 'pause_turn', 'content' => [Blocks::serverToolUse()]]),
-        OverloadedException::fake(),
-    ], false, ['user', 'assistant', 'user', 'user']], fn (Conversation $conversation) => $conversation->send()],
-]);
+})->with([Conversation::REPLAY, Conversation::THREAD])->with(function (): array {
+    $failed = fn (Closure $refused): Closure => function (Conversation $conversation, array $tools) use ($refused): CreateResponse {
+        rescue(fn () => $conversation->runTools($tools, 'What time is it?'), report: false);
 
-test('a refused answer to a call takes the call with it, and one to a finished turn or to the starting history nothing', function () {
-    $refusal = CreateResponse::fake(['id' => 'msg_01Aq9w938a90dw8q', 'stop_reason' => 'refusal', 'content' => []]);
-    Anthropic::fake([$refusal, conversationAnswer(), $refusal, conversationReply(), $refusal, conversationAnswer()]);
-    // composed: a history of the app's that ends with its tool's result
-    $history = [['role' => 'user', 'content' => 'Hello'], ['role' => 'assistant', 'content' => [['type' => 'tool_use', 'id' => 'toolu_01T1x1fJ34qAmk2tNTrN7Up6', 'name' => 'get_time', 'input' => []]]], conversationTimeResult()];
-    $conversation = Conversation::start([...conversationParameters(), 'messages' => $history]);
-    $roles = fn (): array => $conversation->messages()->pluck('role')->all();
+        return $refused($conversation, $tools);
+    };
+    $first = conversationCall('msg_011CgZT9wyRuVTS1vFiVBniU');
+    $second = conversationCall('msg_01XFDUDYJgAACzvnptvVoYEL', 'toolu_01T1x1fJ34qAmk2tNTrN7Up6');
+    $searched = Blocks::serverToolUse();
+    $cut = fn (Closure $refused): Closure => function (Conversation $conversation, array $tools) use ($refused): CreateResponse {
+        $conversation->stream('Something Claude refuses')->finalText();
 
-    $conversation->send();
-    $started = $roles();
-    $conversation->send();
+        return $refused($conversation, $tools);
+    };
+
+    return [
+        // a run that failed left its results waiting
+        'a failed run, gone on with' => [[$first, OverloadedException::fake(), conversationRefusal()], $failed(fn (Conversation $conversation, array $tools) => $conversation->runTools($tools))],
+        'a failed run, then a message' => [[$first, OverloadedException::fake(), conversationRefusal()], $failed(fn (Conversation $conversation) => $conversation->send('Go on'))],
+        'a failed run, then a stream' => [[$first, OverloadedException::fake(), fn (): StreamResponse => CreateStreamedResponse::fake(conversationRefusal())], $failed(fn (Conversation $conversation) => $conversation->stream()->finalMessage())],
+        'a failed run of two rounds' => [[$first, $second, OverloadedException::fake(), conversationRefusal()], $failed(fn (Conversation $conversation, array $tools) => $conversation->runTools($tools))],
+        'a failed run whose next round is refused' => [[$first, OverloadedException::fake(), $second, conversationRefusal()], $failed(fn (Conversation $conversation, array $tools) => $conversation->runTools($tools))],
+        // composed: a search still running beside the call, its result in the next round
+        'a server tool\'s call answered in the next round' => [
+            [conversationCall('msg_011CgZT9wyRuVTS1vFiVBniU', before: [$searched]), conversationCall('msg_01XFDUDYJgAACzvnptvVoYEL', 'toolu_01T1x1fJ34qAmk2tNTrN7Up6', [Blocks::webSearchToolResult()]), OverloadedException::fake(), conversationRefusal()],
+            $failed(fn (Conversation $conversation, array $tools) => $conversation->runTools($tools)),
+        ],
+        // a user message right after the system one is a 400
+        'a call after a system message, answered by hand' => [[$second, conversationRefusal()], function (Conversation $conversation): CreateResponse {
+            $conversation->send([['role' => 'user', 'content' => 'What time is it?'], ['role' => 'system', 'content' => 'The customer is in Paris.']]);
+
+            return $conversation->send(conversationTimeResult());
+        }],
+        // composed: the pause_turn page's flow, paused twice
+        'a turn paused twice' => [[
+            CreateResponse::fake(['id' => 'msg_011CgZT9wyRuVTS1vFiVBniU', 'stop_reason' => 'pause_turn', 'content' => [$searched, Blocks::webSearchToolResult()]]),
+            CreateResponse::fake(['id' => 'msg_01XFDUDYJgAACzvnptvVoYEL', 'stop_reason' => 'pause_turn', 'content' => [$searched]]),
+            conversationRefusal(),
+        ], function (Conversation $conversation): CreateResponse {
+            $conversation->send('What is new?');
+            $conversation->send();
+
+            return $conversation->send();
+        }],
+        // composed: a threshold compaction set to pause after it
+        'a turn paused by a compaction' => [[
+            CreateResponse::fake(['id' => 'msg_011CgZT9wyRuVTS1vFiVBniU', 'stop_reason' => 'compaction', 'content' => [['type' => 'compaction', 'content' => 'The user asked about the weather in Paris and a sum.']]]),
+            conversationRefusal(),
+        ], function (Conversation $conversation): CreateResponse {
+            $conversation->send('Something Claude refuses');
+
+            return $conversation->send();
+        }],
+        'a cut-off stream sent again' => [[conversationCutStream(...), conversationRefusal()], $cut(fn (Conversation $conversation) => $conversation->send())],
+        'a cut-off stream sent again by a run' => [[conversationCutStream(...), conversationRefusal()], $cut(fn (Conversation $conversation, array $tools) => $conversation->runTools($tools))],
+    ];
+});
+
+test('a refused message leaves what it didn\'t send again: finished exchanges, a paused turn, a cut-off one', function (CreateResponse|StreamResponse $reply, Closure $turn) {
+    Anthropic::fake([conversationAnswer('msg_01XFDUDYJgAACzvnptvVoYEL'), $reply, conversationRefusal()]);
+    $conversation = Conversation::start(conversationParameters());
+    $conversation->send('Hello');
+    $turn($conversation);
+    $rows = $conversation->messages()->toBase()->get(['position', 'content', 'response', 'partial', 'turn'])->all();
+
     $conversation->send('Something Claude refuses');
-    $finished = $roles();
-    $conversation->send('What time is it?');
-    $conversation->send(conversationTimeResult());
+
+    expect($rows)->toHaveCount(4)
+        ->and($conversation->messages()->toBase()->get(['position', 'content', 'response', 'partial', 'turn'])->all())->toEqual($rows);
+})->with(function (): array {
+    return [
+        'a finished exchange' => [conversationAnswer(), fn (Conversation $conversation) => $conversation->send('And again')],
+        'a paused turn' => [CreateResponse::fake(['id' => 'msg_011CgZT9wyRuVTS1vFiVBniU', 'stop_reason' => 'pause_turn', 'content' => [Blocks::serverToolUse(), Blocks::webSearchToolResult()]]), fn (Conversation $conversation) => $conversation->send('And again')],
+        'a cut-off turn' => [conversationCutStream(), fn (Conversation $conversation) => $conversation->stream('And again')->finalText()],
+    ];
+});
+
+test('a refusal never takes the history a conversation started with, but in a fork, whose first rows are its source\'s', function () {
+    Anthropic::fake([conversationRefusal(), conversationAnswer(), conversationCall('msg_011CgZT9wyRuVTS1vFiVBniU'), OverloadedException::fake(), conversationRefusal()]);
+    $tools = [Anthropic::tool(fn (): string => '12:00', name: 'get_time')];
+    // composed: a history of the app's that ends with its tool's result, the call in a reply it got elsewhere
+    $history = [['role' => 'user', 'content' => 'Hello'], conversationCall('msg_01XFDUDYJgAACzvnptvVoYEL', 'toolu_01T1x1fJ34qAmk2tNTrN7Up6'), conversationTimeResult()];
+    $conversation = Conversation::start([...conversationParameters(), 'messages' => $history, 'tools' => $tools]);
+    $roles = fn (Conversation $conversation): array => $conversation->messages()->pluck('role')->all();
+
+    $conversation->send();
+    $started = $roles($conversation);
+    $conversation->send();
+    rescue(fn () => $conversation->runTools($tools, 'What time is it?'), report: false);
+    $fork = $conversation->fork();
+    $waiting = $roles($fork);
+    $fork->runTools($tools);
 
     expect($started)->toBe(['user', 'assistant', 'user'])
-        ->and($finished)->toBe(['user', 'assistant', 'user', 'assistant'])
-        ->and($roles())->toBe(['user', 'assistant', 'user', 'assistant', 'user']);
+        ->and($waiting)->toBe(['user', 'assistant', 'user', 'assistant', 'user', 'assistant', 'user'])
+        ->and($roles($fork))->toBe(['user', 'assistant', 'user', 'assistant'])
+        // the source keeps its own
+        ->and($roles($conversation))->toBe($waiting);
 });
 
 test('a subclass keeps its messages under the same key and forks as itself, whatever its query loaded', function () {
@@ -771,7 +857,13 @@ test('a subclass keeps its messages under the same key and forks as itself, what
     $loaded = $name::query()->findOrFail($conversation->id);
     $fork = $loaded->fork();
     // a query that read some of the columns only
-    $partial = Conversation::query()->select('id')->findOrFail($conversation->id)->fork();
+    Model::preventAccessingMissingAttributes();
+
+    try {
+        $partial = Conversation::query()->select('id')->findOrFail($conversation->id)->fork();
+    } finally {
+        Model::preventAccessingMissingAttributes(false);
+    }
 
     expect($loaded->messages_count)->toBe(2)
         ->and($fork)->toBeInstanceOf($name)
@@ -787,12 +879,15 @@ test('request input can fill a column of the app\'s, never one of the package\'s
     // a class of its own: Eloquent remembers a class's columns, which another test read without this one
     $conversation = (new class extends Conversation {})::start(conversationParameters(), conversationUser());
     $conversation->send('Hello');
+    // the update sets updated_at itself
+    $this->freezeTime();
+    $conversation->touch();
     $before = $conversation->fresh()?->getAttributes();
-    $conversation->update(['title' => 'An order', 'owner_type' => 'admin', 'owner_id' => 1, 'anthropic_connection' => 'other', 'mode' => 'thread', 'state' => '{}', 'turn' => 9, 'forked_from_id' => 3, 'forked_at' => 3, 'id' => 99]);
+    $conversation->update(['title' => 'An order', 'owner_type' => 'admin', 'owner_id' => 1, 'anthropic_connection' => 'other', 'mode' => 'thread', 'state' => '{}', 'turn' => 9, 'forked_from_id' => 3, 'forked_at' => 3, 'id' => 99, 'created_at' => '2099-01-01 00:00:00', 'updated_at' => '2099-01-01 00:00:00']);
     $message = $conversation->messages()->firstOrFail();
     $message->update(['content' => 'Something else', 'conversation_id' => 2, 'role' => 'assistant']);
 
-    expect([...(array) $conversation->fresh()?->getAttributes(), 'updated_at' => null])->toBe([...(array) $before, 'title' => 'An order', 'updated_at' => null])
+    expect((array) $conversation->fresh()?->getAttributes())->toBe([...(array) $before, 'title' => 'An order'])
         ->and($message->fresh()?->content)->toBe('Hello')
         ->and($message->fresh()?->role)->toBe('user');
 });
@@ -816,7 +911,7 @@ test('a conversation goes through its Anthropic connection, keeps a float a floa
 });
 
 test('the migration\'s names fit MySQL\'s 64 characters under a table prefix', function () {
-    config(['database.connections.prefixed' => ['driver' => 'mysql', 'host' => 'none.invalid', 'database' => 'app', 'username' => 'app', 'password' => '', 'prefix' => 'customer_app_', 'charset' => 'utf8mb4', 'collation' => 'utf8mb4_unicode_ci']]);
+    config(['database.connections.prefixed' => ['driver' => 'mysql', 'host' => 'none.invalid', 'database' => 'app', 'username' => 'app', 'password' => '', 'prefix' => 'customer_portal_app_', 'charset' => 'utf8mb4', 'collation' => 'utf8mb4_unicode_ci']]);
     $default = DB::getDefaultConnection();
     DB::setDefaultConnection('prefixed');
 
@@ -829,6 +924,6 @@ test('the migration\'s names fit MySQL\'s 64 characters under a table prefix', f
     preg_match_all('/(?:constraint|unique|index) `([^`]+)`/', implode("\n", array_column($queries, 'query')), $names);
 
     expect($names[1])->toHaveCount(5)
-        ->toContain('customer_app_anthropic_messages_position_unique', 'customer_app_anthropic_messages_conversation_foreign')
+        ->toContain('customer_portal_app_anthropic_messages_position_unique', 'customer_portal_app_anthropic_messages_conversation_foreign')
         ->and(max(array_map(strlen(...), $names[1])))->toBeLessThanOrEqual(64);
 });

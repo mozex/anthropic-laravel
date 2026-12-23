@@ -75,7 +75,7 @@ $reply = $conversation->runTools([LookupOrder::class], 'Where is order 1234?');
 
 A plain `send()` after that can get a reply that calls a tool. Nothing answers it for you, not even a later `runTools()`, so send the result back yourself, a user message holding its `tool_result` blocks, or keep tool conversations on `runTools()`. A run that fails partway, an overloaded API say, keeps the turns it finished: their tools have run and their replies were billed. Call `runTools()` again without a message to go on. A run that fails before its first reply stores nothing, so send its message again. A run Claude refuses stores nothing either, at its first reply or after a few tools have run: a refused message left in the history gets every later turn refused too. Check the reply's `stop_reason` for `refusal` and have the user rephrase, but note that Claude no longer knows of the tools that had already run, and may run them again.
 
-A refusal also takes back a turn that was still waiting when you sent it: tool results a failed run left behind, or a turn the API had paused, go together with the reply they belong to. Sent again, they would be refused every time.
+A refusal also takes back an exchange that wasn't finished: one with tool results a failed run left behind, a paused turn you resumed, or a message whose stream was cut off and sent again. The whole exchange goes, back to Claude's last finished answer, since every later turn would send it again and be refused. The history you started the conversation with stays.
 
 A `send()` whose reply stops with `pause_turn` isn't done: a server tool is still running. Call `send()` again without a message until it stops with something else. The API refuses a user message while a server tool's call has no result. `runTools()` does this for you.
 
@@ -103,6 +103,7 @@ For a conversation whose tools did change, have the API drop the thinking it can
 ```php
 $conversation->runTools([LookupOrder::class], $message, [
     'thinking' => ['type' => 'adaptive', 'block_binding' => ['prefix_mismatch_behavior' => 'drop_block']],
+    // these take the place of the betas the conversation started with, so repeat those
     'betas' => ['thinking-binding-controls-2026-08-01'],
 ]);
 ```

@@ -10,14 +10,14 @@ return new class extends Migration
 {
     public function up(): void
     {
-        // Named, with the connection's prefix: the names Laravel makes of these tables' own leave MySQL's 64 characters
-        // no room for one.
+        // The long names are given, with the connection's prefix in them: the ones Laravel makes leave a prefix little or
+        // no room in MySQL's 64 characters.
         $prefix = Schema::getConnection()->getTablePrefix();
 
-        Schema::create('anthropic_conversations', function (Blueprint $table) {
+        Schema::create('anthropic_conversations', function (Blueprint $table) use ($prefix) {
             $table->id();
-            // Owners with UUID or ULID keys: nullableUuidMorphs() or nullableUlidMorphs() instead.
-            $table->nullableMorphs('owner');
+            // Owners with UUID or ULID keys: nullableUuidMorphs() or nullableUlidMorphs() instead, with the same arguments.
+            $table->nullableMorphs('owner', $prefix.'anthropic_conversations_owner_index');
             $table->string('anthropic_connection')->nullable();
             $table->string('mode', 16)->default('replay');
             // The thread's fields and how its next turn is sent, as JSON text: never a json column, whose database can

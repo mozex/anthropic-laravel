@@ -84,7 +84,7 @@ class FilesPruneCommand extends Command
             $this->table(['ID', 'Name', 'Created'], $old);
             $this->components->info("{$count} file(s) older than {$days} days would be deleted.");
 
-            return self::SUCCESS;
+            return $undated === 0 ? self::SUCCESS : self::FAILURE;
         }
 
         if (! $this->confirmToProceed("This deletes {$count} file(s) from the workspace, for every app that shares its key.")) {

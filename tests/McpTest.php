@@ -209,6 +209,8 @@ test('a prefix keeps two servers\' tools of one name apart, each call going by t
         ->and($transport->calls())->toBe([['name' => 'get_weather', 'arguments' => ['location' => 'New York']]])
         // a prefix that makes the name one the API refuses leaves the tool out
         ->and(Anthropic::mcpTools(mcpClient(new McpTestTransport([mcpWeatherTool()], mcpWeatherResult())), prefix: 'west.'))->toBe([]);
+
+    Log::shouldHaveReceived('warning')->with('Anthropic::mcpTools() left out the [west.get_weather] MCP tool: the API takes a tool name of 1 to 128 letters, digits, underscores and hyphens.')->once();
 });
 
 test('a server\'s JSON-RPC error reaches Claude with its own text', function () {

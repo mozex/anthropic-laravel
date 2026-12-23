@@ -256,11 +256,15 @@ test('anthropic:files:prune refuses days so many that the date they reach back t
 
 test('anthropic:files:prune keeps a file whose date it can\'t read, names it, and fails', function () {
     // composed: a date that isn't one, on a file listed before an old one
-    Anthropic::fake([
+    $pages = [
         FileListResponse::fake(['data' => [['created_at' => 'soon']], 'next_page' => 'page_2']),
         FileListResponse::fake(['data' => [['id' => 'file_011CPMxVD3fHLUhvTqtsQA5w', 'created_at' => '2025-01-01T00:00:00Z']]]),
-        DeletedFileResponse::fake(),
-    ]);
+    ];
+    Anthropic::fake([...$pages, ...$pages, DeletedFileResponse::fake()]);
+
+    $this->artisan('anthropic:files:prune', ['--days' => 30, '--dry-run' => true])
+        ->expectsOutputToContain('1 file(s) older than 30 days would be deleted.')
+        ->assertFailed();
 
     $this->artisan('anthropic:files:prune', ['--days' => 30, '--force' => true])
         ->expectsOutputToContain("file_011CNha8iCJcU1wXNR6q4V8w is kept: its date [soon] can't be read.")

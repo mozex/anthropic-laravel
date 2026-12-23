@@ -59,13 +59,18 @@ class Conversation extends Model
      */
     public const THREAD = 'thread';
 
+    /**
+     * The stop reasons of a reply its exchange goes on from.
+     */
+    private const UNFINISHED = ['tool_use', 'pause_turn', 'compaction'];
+
     protected $table = 'anthropic_conversations';
 
     /**
      * The package's own columns, so `update($request->all())` can't move a conversation to another owner or connection;
      * a column the app adds can be filled.
      */
-    protected $guarded = ['id', 'owner_type', 'owner_id', 'anthropic_connection', 'mode', 'state', 'turn', 'forked_from_id', 'forked_at'];
+    protected $guarded = ['id', 'owner_type', 'owner_id', 'anthropic_connection', 'mode', 'state', 'turn', 'forked_from_id', 'forked_at', 'created_at', 'updated_at'];
 
     /**
      * The system prompt and the tools' definitions are in it, which a conversation returned as JSON would show the user.
@@ -136,15 +141,15 @@ class Conversation extends Model
 
     /**
      * Sends a turn, `$message` (a user message's text, a message, or a list of them) after anything staged, and stores
-     * it with its reply. A message Claude refuses isn't kept, and neither is a turn still waiting before it, a tool call
-     * whose result went with it: sent again with every later turn, it would be refused each time.
+     * it with its reply. A message Claude refuses isn't kept, and neither is an exchange that wasn't finished when it went,
+     * such as the tool results a failed run left: sent again with every later turn, it would be refused each time.
      *
      * @param  array<array-key, mixed>|string|null  $message
      * @param  array<string, mixed>  $parameters  fields of `create()` for this turn only
      */
     public function send(array|string|null $message = null, array $parameters = []): CreateResponse
     {
-        return $this->turn(fn (MessageThread $thread): CreateResponse => $thread->send(self::message($message), $parameters));
+        return $this->turn(fn (MessageThread $thread): CreateResponse => $thread->send(self::message($message), $parameters), $message);
     }
 
     /**
@@ -156,7 +161,7 @@ class Conversation extends Model
      */
     public function stream(array|string|null $message = null, array $parameters = []): StreamResponse
     {
-        return $this->turn(fn (MessageThread $thread, Closure $store): StreamResponse => $thread->sendStream(self::message($message), $parameters)->onEnd(fn (ClientStreamResponse $stream) => $store($stream->currentMessage())), streamed: true);
+        return $this->turn(fn (MessageThread $thread, Closure $store): StreamResponse => $thread->sendStream(self::message($message), $parameters)->onEnd(fn (ClientStreamResponse $stream) => $store($stream->currentMessage())), $message, streamed: true);
     }
 
     /**
@@ -201,7 +206,7 @@ class Conversation extends Model
             }
 
             return $reply;
-        }, keepsProgress: true);
+        }, $message, keepsProgress: true);
     }
 
     /**
@@ -210,9 +215,9 @@ class Conversation extends Model
      */
     public function fork(?int $at = null): static
     {
-        $state = $this->thread()->fork($at)->toArray();
         // from the row as stored: this model can hold counts a query added, or only some of its columns
         $stored = $this->newModelQuery()->whereKey($this->getKey())->useWritePdo()->firstOrFail();
+        $state = $stored->thread()->fork($at)->toArray();
         $conversation = $stored->replicate(['state', 'turn'])->setConnection($this->getConnectionName());
         $conversation->setRelations(array_intersect_key($this->getRelations(), ['owner' => true]));
         $conversation->forceFill(['state' => self::stateText($state), 'turn' => 0, 'forked_from_id' => $this->getKey(), 'forked_at' => count($state['messages'])]);
@@ -279,10 +284,12 @@ class Conversation extends Model
      * @template T
      *
      * @param  Closure(MessageThread, Closure(?CreateResponse): void): T  $turn
+     * @param  array<array-key, mixed>|string|null  $message  what the turn was given to send
      * @return T
      */
-    private function turn(Closure $turn, bool $streamed = false, bool $keepsProgress = false): mixed
+    private function turn(Closure $turn, array|string|null $message, bool $streamed = false, bool $keepsProgress = false): mixed
     {
+        $resumed = $message === null || $message === [];
         $lock = $this->lock();
         $lock->block(self::seconds('wait_seconds', 10));
         $release = true;
@@ -292,9 +299,12 @@ class Conversation extends Model
             // deleted since throws before its request is made
             $turnAt = $this->storedRow()->firstOrFail(['turn'])->turn;
             $thread = $this->thread();
-            $store = function (?CreateResponse $reply) use ($thread, $turnAt, $lock): void {
+            $store = function (?CreateResponse $reply) use ($thread, $turnAt, $lock, $resumed): void {
                 try {
-                    self::takeBackWaiting($thread, $reply);
+                    if ($reply?->stop_reason === 'refusal') {
+                        $this->takeBackUnfinished($thread, $resumed);
+                    }
+
                     $this->store($thread, $turnAt);
                 } finally {
                     $lock->release();
@@ -320,7 +330,10 @@ class Conversation extends Model
             if ($streamed) {
                 $release = false;
             } else {
-                self::takeBackWaiting($thread, $result instanceof CreateResponse ? $result : null);
+                if ($result instanceof CreateResponse && $result->stop_reason === 'refusal') {
+                    $this->takeBackUnfinished($thread, $resumed);
+                }
+
                 $this->store($thread, $turnAt);
             }
 
@@ -333,30 +346,39 @@ class Conversation extends Model
     }
 
     /**
-     * After a refusal, takes a last reply that still waits off the thread, with everything after it: its tool calls'
-     * results, which a failed run left to be sent, or the rest of its paused turn, is what Claude refused, and would be
-     * sent again with every later turn. The history `start()` was given has no reply of a turn's, and stays.
+     * After a refusal, takes what it answered off the thread, or every later turn would send it again: what waited to be
+     * sent (the results a failed run left, a message whose stream was cut off), and with it the exchange that isn't
+     * finished, whole, back to the last reply that ended one. Left in part, it can end in what the API takes no user
+     * message after: a system message, or a server tool's call without its result. The history the conversation started
+     * with stays.
+     *
+     * @param  bool  $resumed  whether the turn brought no message of its own, so a paused or cut-off turn was sent again
      */
-    private static function takeBackWaiting(MessageThread $thread, ?CreateResponse $reply): void
+    private function takeBackUnfinished(MessageThread $thread, bool $resumed): void
     {
-        if ($reply?->stop_reason !== 'refusal') {
-            return;
-        }
-
-        $messages = $thread->toArray()['messages'];
+        $state = $thread->toArray();
+        $messages = $state['messages'];
         $stopped = fn (int $at): mixed => is_array($messages[$at]['response'] ?? null) ? $messages[$at]['response']['stop_reason'] ?? null : null;
-        $at = array_key_last(array_filter($messages, fn (array $message): bool => is_array($message['response'] ?? null)));
+        // a fork's rows are all its first ones, an unfinished exchange of its source's among them
+        $started = $this->storedRow()->value('forked_at') === null ? $this->messages()->toBase()->useWritePdo()->where('turn', 0)->count() : 0;
+        $keep = max($started, count($messages) - $state['staged']);
 
-        if ($at === null || ! in_array($stopped($at), ['tool_use', 'pause_turn'], true)) {
-            return;
+        if ($keep > $started) {
+            $last = $messages[$keep - 1];
+            $finished = is_array($last['response'] ?? null) && ($last['partial'] ?? false) !== true && ! in_array($stopped($keep - 1), self::UNFINISHED, true);
+
+            if ($stopped($keep - 1) === 'tool_use' || ($resumed && ! $finished)) {
+                $keep--;
+
+                while ($keep > $started && (($messages[$keep - 1]['role'] ?? null) !== 'assistant' || in_array($stopped($keep - 1), self::UNFINISHED, true))) {
+                    $keep--;
+                }
+            }
         }
 
-        // a turn paused more than once is several replies in a row
-        while ($at > 0 && $stopped($at - 1) === 'pause_turn') {
-            $at--;
+        if ($keep < count($messages)) {
+            $thread->rewindTo($thread->fork($keep));
         }
-
-        $thread->rewindTo($thread->fork($at));
     }
 
     /**

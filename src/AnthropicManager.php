@@ -227,7 +227,7 @@ class AnthropicManager extends MultipleInstanceManager
             };
 
             if ($refused !== null) {
-                Log::warning("Anthropic::mcpTools() left out the [{$tool->name}] MCP tool: {$refused}.");
+                Log::warning("Anthropic::mcpTools() left out the [{$prefix}{$tool->name}] MCP tool: {$refused}.");
 
                 continue;
             }
