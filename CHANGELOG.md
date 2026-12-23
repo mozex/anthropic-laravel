@@ -2,6 +2,44 @@
 
 All notable changes to `anthropic-laravel` will be documented in this file.
 
+## 1.17.0 - 2026-12-23
+
+### What's Changed
+
+* Requires `mozex/anthropic-php` 1.17, with its tool runner, message threads, cloud platforms, OAuth credentials, Skills, webhooks and Admin API.
+* `Anthropic::messages()->toolRunner($parameters, [GetWeather::class])` runs the tool loop with tool classes from the container. A tool's exception is reported, and every call dispatches a `ToolCalled` event. With `stream: true`, each turn comes as a stream you read inside the loop, so a whole run can go to the browser in one response.
+* Stored conversations: with `HasClaudeConversations` on a model, `send()`, `stream()`, `runTools()` and `fork()` work on conversations kept in your database, one turn at a time behind a lock. Publish the migration with `--tag=anthropic-conversation-migrations`.
+* `Anthropic::messages()->thread([...])` starts a message thread, which sends only the new messages of each turn.
+* `new DiskMemoryTool(Storage::disk('s3'), "memories/{$user->id}")` keeps Claude's memory on any disk, one directory per user.
+* `ComputerToolset` and `BrowserToolset` drivers run by class name through the tool runner, built by the container.
+* `Anthropic::mcpTools()` runs a laravel/mcp client's tools through the tool runner, and `Anthropic::mcpServer()` hands your app's own MCP server to Claude's MCP connector.
+* Cloud platform connections: the `foundry`, `aws`, `bedrock-mantle`, `bedrock`, `google-cloud` and `vertex` drivers, with a `token_provider` class for tokens that expire. `anthropic:doctor` checks them.
+* `federation` and `profile` in the config authenticate with short-lived OAuth tokens instead of a key. A federation token is kept encrypted in the cache, in the store `token_store` names, and every process shares it.
+* `Anthropic::organization()` is the Admin API, with `ANTHROPIC_ADMIN_KEY`. `php artisan anthropic:usage --organization` and `anthropic:cost` sum the organization's tokens and dollars, and the `UsageDigest` notification mails both by model, on the schedule you give it.
+* `Anthropic::files()->upload()` takes a request's file under its own name, `uploadFromDisk()` and `downloadToDisk()` work with any disk, S3 included, and the `AsAnthropicFile` cast keeps a `file_id` column. `php artisan anthropic:files:prune --days=30` deletes old files.
+* `php artisan anthropic:skills:push resources/skills/my-skill` creates a skill, or a new version of one with `--skill`, from the app or a disk. `Anthropic::skills()->createFromDisk()` does it from code, and `Anthropic::userProfiles()` manages user profiles.
+* `Route::anthropicWebhooks()` verifies each webhook delivery with `ANTHROPIC_WEBHOOK_SIGNING_KEY` and dispatches `WebhookReceived`. The `anthropic.webhook` middleware guards a route of your own, and `InteractsWithAnthropicWebhooks` signs deliveries in your tests.
+* `structured()` asks for every nullable field of a rules array, sends the request again when the reply never matched its schema, and goes on with a paused turn.
+
+#### Fixes
+
+* A batch whose results were cut off fails its poll job, and `catch()` runs. `then()` used to run on part of the answers.
+* The usage ledger counts a batch once, however often its poll job runs.
+* The token counts in Context include compaction and fallback attempts.
+* The package's events, Telescope and Laravel's HTTP events leave out a failed request's query, cookies and raw request, and mask the credentials in a request's or an answer's body.
+* The clients of `admin_key`, `enterprise_key` and `compliance_key` never go to laravel/ai's URL.
+* `nullable` with `in:` or an enum works in `structured()`, where the API refused it.
+* `toTextStream()` reports a stream that was cut off.
+* `ThrottlesAnthropic` releases a job whose stream went silent. It used to count as a failure.
+* `Http::assertSent()` reads the parameters of a list call.
+* `php artisan anthropic:usage` shows the database's own message when the table can't be read.
+
+Update both packages together: `composer update mozex/anthropic-php mozex/anthropic-laravel`. If `files-api-2025-04-14` is in your `ANTHROPIC_BETA`, take it out: Files is out of beta.
+
+`UPGRADING.md` lists the changes that can affect code written against 1.16, such as `Anthropic::organization()` returning the Admin API instead of a client, and the keys a config published earlier lacks.
+
+**Full Changelog**: https://github.com/mozex/anthropic-laravel/compare/1.16.0...1.17.0
+
 ## 1.16.0 - 2026-11-30
 
 ### What's Changed
@@ -189,6 +227,7 @@ foreach ($response->usage->iterations ?? [] as $iteration) {
 
 
 
+
 ```
 #### Improved
 
@@ -237,6 +276,7 @@ $response = Anthropic::messages()->create([
         ],
     ]],
 ]);
+
 
 
 
