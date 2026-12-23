@@ -404,9 +404,10 @@ class ClientBuilder
         if (! $laravelClient && ($http['nightwatch'] ?? true) !== false && class_exists(Nightwatch::class)
             && $app->bound(Nightwatch::class) && config('nightwatch.enabled', true) !== false) {
             $stack->unshift(static fn (callable $handler): callable => static function (RequestInterface $request, array $options) use ($app, $handler) {
-                $wrapped = $app->make(Nightwatch::class)->guzzleMiddleware()($handler);
+                $nightwatch = new HandlerStack($handler);
+                $nightwatch->push($app->make(Nightwatch::class)->guzzleMiddleware());
 
-                return is_callable($wrapped) ? $wrapped($request, $options) : $handler($request, $options);
+                return $nightwatch($request, $options);
             });
         }
 

@@ -427,7 +427,7 @@ it('pushes the configured guzzle middleware onto the stack', function (array|str
 
     expect($middleware->requests)->toHaveCount(1)
         // Guzzle's own middleware stay on the stack
-        ->and((string) $stack)->toContain('http_errors')->toContain('prepare_body');
+        ->and(array_column((new ReflectionProperty($stack, 'stack'))->getValue($stack), 1))->toContain('http_errors', 'prepare_body');
 })->with([
     'a list' => [[RecordingGuzzleMiddleware::class]],
     'one class name' => [RecordingGuzzleMiddleware::class],
