@@ -613,7 +613,7 @@ $session = Anthropic::sessions()->create([
 ]);
 ```
 
-Create the agent and the environment once (a command, their IDs in config), a session per task, its ID on a model. `update()` on an agent makes a new version; `null` clears a field; `tools`, `mcp_servers` and `skills` are replaced whole, so read, change and send back `$agent->tools` with each custom tool's `permission_policy`. A custom tool here is `['type' => 'custom', 'name', 'description', 'input_schema', 'permission_policy']`: `strict`, `cache_control` and `$ref` are refused. `status` is `idle|running|rescheduling|terminated`; `idle` can also mean at budget (raise or remove it with `update()`) or waiting for an answer, `terminated` a failure. Take the end from the `session.status_idled` and `session.status_terminated` webhooks (`$event->data->id`; none on `google-cloud`, poll `retrieve()` there), then walk the outputs written to `/mnt/session/outputs/` with `Anthropic::files()->iterate(['scope_id' => $sessionId, 'betas' => ['managed-agents-2026-04-01']])`, skipping files whose `downloadable` is false (the ones you mounted). `allow_package_managers` also opens GitHub and the public registries. `$session->usage->listCost->amount` is the cost in cents. A `running` session can't be archived or deleted (send `user.interrupt`, wait for `idle`); agents are archived, never deleted. The fake records `Anthropic\Resources\Agents`, `AgentVersions`, `Environments`, `Sessions`, `SessionResources` and `SessionEvents`.
+Create the agent and the environment once (a command, their IDs in config), a session per task, its ID on a model. `update()` on an agent makes a new version; `null` clears a field; `tools`, `mcp_servers` and `skills` are replaced whole, so read, change and send back `$agent->tools` with each custom tool's `permission_policy`. A custom tool here is `['type' => 'custom', 'name', 'description', 'input_schema', 'permission_policy']`, which `toAgentTool()` gives: `strict`, `cache_control` and `$ref` are refused. `status` is `idle|running|rescheduling|terminated`; `idle` can also mean at budget (raise or remove it with `update()`) or waiting for an answer, `terminated` a failure. Take the end from the `session.status_idled` and `session.status_terminated` webhooks (`$event->data->id`; none on `google-cloud`, poll `retrieve()` there), then walk the outputs written to `/mnt/session/outputs/` with `Anthropic::files()->iterate(['scope_id' => $sessionId, 'betas' => ['managed-agents-2026-04-01']])`, skipping files whose `downloadable` is false (the ones you mounted). `allow_package_managers` also opens GitHub and the public registries. `$session->usage->listCost->amount` is the cost in cents. A `running` session can't be archived or deleted (send `user.interrupt`, wait for `idle`); agents are archived, never deleted. The fake records `Anthropic\Resources\Agents`, `AgentVersions`, `Environments`, `Sessions`, `SessionResources` and `SessionEvents`.
 
 ```php
 // in a queued job: $tries = 1 (another try sends again), $timeout for the whole turn, the queue's retry_after above it
@@ -629,7 +629,27 @@ foreach (Anthropic::sessions()->events()->follow($sessionId, ['event_deltas' => 
 
 `events()` also has `send($id, ['events' => [...]])`, `iterate($id, ['types' => [...]])` for the history and `stream($id)` (one connection, open it before sending). Without `send`, `follow()` starts with the whole history. Pass the message to `follow()` rather than calling `send()` first, which loses the first previews. The loop ends by itself only with the session, so `break` at the idle. Your message is the loop's first event: in a session that may be busy, skip everything until the event with that ID has a `processedAt`, which can be its first time. Wrap broadcasts in `rescue()`, since an exception ends the job and loses the reply.
 
-Tool calls: answer them inside the loop and go on past a `requires_action` idle, which comes even for a call already answered; leave there only when nothing in this process will answer (`$event->callsToAnswer()` lists the calls). A custom call (`agent.custom_tool_use`) with `evaluatedPermission` `allow` takes `['type' => 'user.custom_tool_result', 'custom_tool_use_id' => $event->id, 'content' => [...]]`. An `ask`, on any `isToolCall()` event, waits for a person: send their `['type' => 'user.tool_confirmation', 'tool_use_id' => $event->id, 'result' => 'allow']` or `'deny'` (with a `deny_message`), never `allow` by default. After allowing a custom call, run it and send its result, since the call doesn't come again. A `deny` is answered already. Run each call once: a history from `follow()` without `send` holds old calls, so skip those with a `user.custom_tool_result` or a `user.tool_confirmation` (a custom call you allowed, but never sent a result for, still has to run). In tests: `Anthropic::fake()->respondTo([SessionEvents::class, 'stream'], fn () => SessionEventStream::fake([...events]))`.
+The agent's custom tools run in the app. Define each as an invokable class, give the agent `Anthropic::tool(FindOrder::class)->toAgentTool()` (`toAgentTool('always_ask')` when a person must decide), and dispatch the job after every message you send, every decision and every `finish()`:
+
+```php
+use Anthropic\Laravel\Sessions\RunSessionTools;
+
+RunSessionTools::dispatch($sessionId, [FindOrder::class]); // needs a worker; no chain, batch or SQS FIFO; sync runs it whole
+
+class RunTicketTools extends RunSessionTools // for tools that need the app's own records: never trust an ID Claude writes
+{
+    public ?int $timeout = 120; // twice the slowest tool, below the queue's retry_after
+
+    public function __construct(public Ticket $ticket) { parent::__construct($ticket->claude_session_id); }
+
+    public function tools(): array { return [new FindOrder($this->ticket->customer)]; }
+
+    public function confirm(SessionEvent $call): bool|string|null { return $this->ticket->approvals()->firstWhere('call_id', $call->id)?->approved; } // cast it to boolean; null: undecided
+}
+```
+
+It looks every 5 to 30 seconds until the agent's turn ends, holding no worker between looks. Events in `Anthropic\Laravel\Events`: `ToolCalled` (with `sessionId`), `SessionCallWaiting` (a call needs a person when `needsConfirmation`, else a tool the job lacks: ask, save the answer, dispatch again) and `SessionToolsEnded` (`endedBy` `idle|requires_action|terminated|timeout|failed`; `timeout` means dispatch again). Never answer `true` in `confirm()` by default. Calls run once by a record in the cache: set `ANTHROPIC_SESSION_TOOLS_STORE` to a store that deploys (`optimize:clear`) don't empty. Long work: return a `ToolRunning`, take a `ToolCall $call` parameter (`$call->sessionId`, `$call->id`), and call `Anthropic::sessions()->events()->finish($sessionId, $callId, $output)` from the job that ends it, with a `ToolError` when it failed. Inside a `follow()` loop use `$runner = Anthropic::sessions()->events()->toolRunner($sessionId, [FindOrder::class])` and `retry(5, fn () => $runner->runWaiting($event), 2000)` for each event (it throws when the API can't be reached), going on past a `requires_action` idle. Don't answer calls by hand.
+In tests: give the job a history with a call and its `requires_action` idle through `respondTo([SessionEvents::class, 'list'], SessionEventListResponse::fake(['data' => [...]]))` and assert on `send`; for `follow()`, `Anthropic::fake()->respondTo([SessionEvents::class, 'stream'], fn () => SessionEventStream::fake([...events]))`.
 
 ## Webhooks
 

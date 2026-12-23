@@ -165,7 +165,128 @@ A session at its budget refuses the message, and so does one that waits for an a
 
 The job holds a worker until the agent stops, so keep it for replies someone waits for, on a queue whose `retry_after` is longer than the job's `$timeout`. For the hour-long report, let the webhook below tell you.
 
-This agent has no tools of your own. If yours does, answer its calls inside the loop, and don't leave at an idle whose `stopReason` is `requires_action`: one can come even for a call you've just answered.
+This agent has no tools of your own. If yours does, make a runner before the loop, with `$runner = Anthropic::sessions()->events()->toolRunner($sessionId, [FindOrder::class])`, and call `retry(5, fn () => $runner->runWaiting($event), 2000)` for each event: it throws when the API can't be reached, and a session that waits for a result sends no event to try again on. Don't leave at an idle whose `stopReason` is `requires_action`: one can come even for a call you've just answered. When nobody watches the reply, the job below needs no worker of its own.
+
+## Running your own tools
+
+A custom tool's calls come to your app, and the agent waits for each result. Write the tool as an invokable class (`php artisan make:anthropic-tool FindOrder` makes one), and give the agent its definition:
+
+```php
+$agent = Anthropic::agents()->create([
+    'name' => 'Support',
+    'model' => 'claude-opus-5-6',
+    'tools' => [
+        Anthropic::tool(FindOrder::class)->toAgentTool(),
+        Anthropic::tool(RefundOrder::class)->toAgentTool('always_ask'), // a person decides on each call
+    ],
+]);
+```
+
+Then dispatch `RunSessionTools` right after each message you send:
+
+```php
+use Anthropic\Laravel\Sessions\RunSessionTools;
+
+Anthropic::sessions()->events()->send($ticket->claude_session_id, ['events' => [
+    ['type' => 'user.message', 'content' => [['type' => 'text', 'text' => $question]]],
+]]);
+
+RunSessionTools::dispatch($ticket->claude_session_id, [FindOrder::class, RefundOrder::class]);
+```
+
+The job runs the calls that wait, sends their results, and queues itself again to look a few seconds later, so no worker sits idle while the agent thinks. It stops when the agent's turn ends, or after an hour. Each call fires a [`ToolCalled`](./tool-use.md) event with the session's ID, and a tool's exception is reported while the agent gets its message as an error.
+
+It has to run on a queue with a worker and with delays, so not on an SQS FIFO queue. On the `sync` driver it runs the whole session inside the request. It can't have a chain or be in a batch, since each look is a job of its own: do what comes next in a [`SessionToolsEnded`](#when-its-done) listener.
+
+### Tools that know whose session it is
+
+A tool that takes a customer's ID from Claude trusts whatever Claude writes. Extend the job, and hand the tools the customer from your own records:
+
+```php
+use Anthropic\Laravel\Facades\Anthropic;
+use Anthropic\Laravel\Sessions\RunSessionTools;
+use Anthropic\Responses\Sessions\SessionEvent;
+use App\Models\Ticket;
+use App\Tools\FindOrder;
+use App\Tools\RefundOrder;
+
+class RunTicketTools extends RunSessionTools
+{
+    public ?int $timeout = 120;
+
+    public function __construct(public Ticket $ticket)
+    {
+        parent::__construct($ticket->claude_session_id);
+    }
+
+    public function tools(): array
+    {
+        return [new FindOrder($this->ticket->customer), new RefundOrder($this->ticket->customer)];
+    }
+
+    public function confirm(SessionEvent $call): bool|string|null
+    {
+        // true, false, a reason to deny, or null while nobody has decided; cast `approved` to a boolean,
+        // or the database's 1 is read as a reason to deny
+        return $this->ticket->approvals()->firstWhere('call_id', $call->id)?->approved;
+    }
+}
+
+RunTicketTools::dispatch($ticket);
+```
+
+`$timeout` has to leave room for your slowest tool twice over, since the job starts no new call after half of it, and the queue's `retry_after` goes above it. `$every` is the seconds between two looks (5, growing to 30 while nothing happens) and `$until` when it gives up (3600). For a tenant's own key, override `client()` and return `Anthropic::withApiKey($key)`: the key is read in the worker and never lands in the queue.
+
+### Asking a person
+
+When nobody has decided on a call, the job dispatches `SessionCallWaiting`, once for each call, and ends if there's nothing else to do. Store the question there and tell someone:
+
+```php
+use Anthropic\Laravel\Events\SessionCallWaiting;
+
+Event::listen(function (SessionCallWaiting $event) {
+    if ($event->needsConfirmation) {
+        Ticket::firstWhere('claude_session_id', $event->sessionId)
+            ?->approvals()->create(['call_id' => $event->call['id'], 'input' => $event->call['input']]); // cast `input` to an array
+    }
+});
+```
+
+`needsConfirmation` is false for a call that only lacks its tool, usually because a name doesn't match. A call that was allowed and turns out to lack its tool is dispatched a second time, that way. When a listener throws, the job tries the event again, three times at most. Once the person has decided, save it and dispatch the job again. `confirm()` then sends the decision, and the tool runs only if it was a yes.
+
+### When it's done
+
+`SessionToolsEnded` says that nobody looks after the session's calls any more, until you dispatch the job again:
+
+| `endedBy` | What happened |
+|-----------|---------------|
+| `idle` | The agent's turn ended. `stopReason` is `end_turn`, `budget_reached`, `retries_exhausted` or `refusal` |
+| `requires_action` | The calls in `waiting` wait for someone else |
+| `terminated` | The session failed, or was archived or deleted |
+| `timeout` | `$until` passed. If the agent is still at work, dispatch the job again |
+| `failed` | The job failed: the API refused a request, or your code threw three times |
+
+Dispatch the job after everything you send the session, even when one may still be running. The newest one takes the session over with its own tools, and the one before it stops at its next look without an event.
+
+### Each call runs once
+
+Which calls ran is kept in the cache for 30 days, so an overlapping job or a restarted worker doesn't run one twice. That only holds if every worker shares the store and nothing empties it. `php artisan optimize:clear`, which many deploy scripts run, clears the default store, and a refund that was under way would then run again. Name another store in your `.env`:
+
+```
+ANTHROPIC_SESSION_TOOLS_STORE=redis-persistent
+```
+
+If a worker dies in the middle of a tool, the agent is told, once the job's `$timeout` has passed (15 minutes without one), that the call's outcome is unknown.
+
+For work that takes longer than a job should, return a `ToolRunning` from the tool, as with [async tools](./async-tools.md), and give the result where the work ends. The tool gets the call's ID and the session's through a `ToolCall` parameter:
+
+```php
+Anthropic::sessions()->events()->finish($this->sessionId, $this->callId, "The export is at {$url}.");
+
+RunTicketTools::dispatch($this->ticket);
+```
+
+Call `finish()` in the job's `failed()` method too, with a `ToolError`. The agent waits until it has a result.
 
 ## Picking up the result
 
@@ -283,6 +404,26 @@ expect($report->messages()->sole()->text)->toBe('Sales grew by 4%.');
 Anthropic::assertSent(SessionEvents::class, fn (string $method) => $method === 'send');
 ```
 
+For a job that runs tools, give the fake a history that holds a call. On the `sync` queue the job runs to its end at once, and nothing sleeps:
+
+```php
+use Anthropic\Laravel\Sessions\RunSessionTools;
+use Anthropic\Resources\SessionEvents;
+use Anthropic\Responses\Sessions\SessionEventListResponse;
+
+Anthropic::fake()->respondTo([SessionEvents::class, 'list'], SessionEventListResponse::fake(['data' => [
+    ['type' => 'agent.custom_tool_use', 'id' => 'sevt_1', 'processed_at' => '2026-03-15T10:00:00Z', 'name' => 'find_order', 'input' => ['number' => '1234'], 'evaluated_permission' => 'allow'],
+    ['type' => 'session.status_idle', 'id' => 'sevt_2', 'processed_at' => '2026-03-15T10:00:01Z', 'stop_reason' => ['type' => 'requires_action', 'event_ids' => ['sevt_1']]],
+]]));
+
+RunSessionTools::dispatchSync('sesn_1', [FindOrder::class]);
+
+Anthropic::assertSent(SessionEvents::class, fn (string $method, string $sessionId, array $parameters) => $method === 'send'
+    && $parameters['events'][0]['custom_tool_use_id'] === 'sevt_1');
+```
+
+To check that your code dispatches it, use `Queue::fake()` and `Queue::assertPushed(RunSessionTools::class, fn ($job) => $job->sessionId === 'sesn_1')`.
+
 ---
 
-For custom tools and their permission policies, answering tool calls, previews, a session's history, overriding an agent for one session, repositories, memory stores and every field, see the [Managed Agents page in the PHP docs](https://mozex.dev/docs/anthropic-php/v1/usage/managed-agents) or the [Managed Agents guides](https://platform.claude.com/docs/en/managed-agents/overview) on the Anthropic docs.
+For permission policies, the runner's own options, previews, a session's history, overriding an agent for one session, repositories, memory stores and every field, see the [Managed Agents page in the PHP docs](https://mozex.dev/docs/anthropic-php/v1/usage/managed-agents) or the [Managed Agents guides](https://platform.claude.com/docs/en/managed-agents/overview) on the Anthropic docs.

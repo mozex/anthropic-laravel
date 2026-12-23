@@ -265,6 +265,21 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Session Tools
+    |--------------------------------------------------------------------------
+    |
+    | Which tool calls of a Managed Agents session ran is kept in this cache
+    | store, the default one without it, so that no call runs twice. Name one
+    | every server shares and no deploy clears: php artisan optimize:clear
+    | empties the default store, and a call that was running then runs again.
+    */
+
+    'session_tools' => [
+        'store' => env('ANTHROPIC_SESSION_TOOLS_STORE'),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Webhooks
     |--------------------------------------------------------------------------
     |

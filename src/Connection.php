@@ -11,12 +11,12 @@ use Anthropic\Contracts\Resources\BatchesContract;
 use Anthropic\Contracts\Resources\CompletionsContract;
 use Anthropic\Contracts\Resources\EnvironmentsContract;
 use Anthropic\Contracts\Resources\OrganizationContract;
-use Anthropic\Contracts\Resources\SessionsContract;
 use Anthropic\Contracts\Resources\UserProfilesContract;
 use Anthropic\Laravel\Batches\PendingBatch;
 use Anthropic\Laravel\Resources\Files;
 use Anthropic\Laravel\Resources\Messages;
 use Anthropic\Laravel\Resources\Models;
+use Anthropic\Laravel\Resources\Sessions;
 use Anthropic\Laravel\Resources\Skills;
 use Anthropic\Responses\Raw\RawResponse;
 use SensitiveParameter;
@@ -138,9 +138,12 @@ class Connection implements ClientContract
         return $this->client->environments();
     }
 
-    public function sessions(): SessionsContract
+    /**
+     * The Sessions resource whose `events()` run an agent's tools the Laravel way.
+     */
+    public function sessions(): Sessions
     {
-        return $this->client->sessions();
+        return new Sessions($this->client->sessions(), $this->name);
     }
 
     public function organization(): OrganizationContract

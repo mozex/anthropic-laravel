@@ -11,6 +11,7 @@ use Anthropic\Laravel\Facades\Anthropic;
 use Anthropic\Laravel\Resources\Files as LaravelFiles;
 use Anthropic\Laravel\Resources\Messages as LaravelMessages;
 use Anthropic\Laravel\Resources\Models as LaravelModels;
+use Anthropic\Laravel\Resources\Sessions as LaravelSessions;
 use Anthropic\Laravel\Resources\Skills as LaravelSkills;
 use Anthropic\Laravel\ServiceProvider;
 use Anthropic\Resources\Agents;
@@ -21,7 +22,6 @@ use Anthropic\Resources\Files;
 use Anthropic\Resources\Messages;
 use Anthropic\Resources\Models;
 use Anthropic\Resources\Raw;
-use Anthropic\Resources\Sessions;
 use Anthropic\Resources\UserProfiles;
 use Anthropic\Responses\Batches\BatchResponse;
 use Anthropic\Responses\Completions\CreateResponse;
@@ -64,7 +64,7 @@ it('resolves resources', function () {
         ->and(Anthropic::userProfiles())->toBeInstanceOf(UserProfiles::class)
         ->and(Anthropic::agents())->toBeInstanceOf(Agents::class)
         ->and(Anthropic::environments())->toBeInstanceOf(Environments::class)
-        ->and(Anthropic::sessions())->toBeInstanceOf(Sessions::class);
+        ->and(Anthropic::sessions())->toBeInstanceOf(LaravelSessions::class);
 });
 
 test('a second fake in a container without the provider replaces the first', function () {

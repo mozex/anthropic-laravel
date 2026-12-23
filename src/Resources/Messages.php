@@ -20,12 +20,8 @@ use Anthropic\Resumption\AutoResumes;
 use Anthropic\Threads\MessageThread as ClientMessageThread;
 use Anthropic\Tools\StreamingToolRunner;
 use Anthropic\Tools\ToolRunner;
-use Illuminate\Container\Container;
-use Illuminate\Contracts\Debug\ExceptionHandler;
-use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\JsonSchema\Types\Type;
 use Illuminate\Support\Facades\Validator;
-use InvalidArgumentException;
 use Throwable;
 
 /**
@@ -36,6 +32,8 @@ use Throwable;
  */
 class Messages implements AutoResumes, MessagesContract
 {
+    use Concerns\RunsTools;
+
     /**
      * @param  string  $connection  the connection's name, for the events this resource dispatches itself
      */
@@ -115,34 +113,13 @@ class Messages implements AutoResumes, MessagesContract
             throw new ClientInvalidArgumentException('runToolsEagerly needs stream: true, since a reply that isn\'t streamed arrives whole.');
         }
 
-        $container = Container::getInstance();
-        $tools = array_map(fn (string|object|array $tool): ToolContract|array => match (true) {
-            $tool instanceof ToolContract, is_array($tool) => $tool,
-            is_string($tool) && is_subclass_of($tool, ToolContract::class) => self::handler($container, $tool),
-            default => $container->make(AnthropicManager::class)->tool($tool),
-        }, $tools);
+        $tools = self::resolvedTools($tools);
 
         $runner = $stream
             ? new StreamingToolRunner($this, $parameters, $tools, $maxIterations, $thread, $runToolsEagerly)
             : new ToolRunner($this, $parameters, $tools, $maxIterations, $thread);
 
-        return $runner->onToolCall(function (array $call, array $result, ?Throwable $error) use ($container): void {
-            if ($error !== null && $container->bound(ExceptionHandler::class)) {
-                $container->make(ExceptionHandler::class)->report($error);
-            }
-
-            if ($container->bound(Dispatcher::class)) {
-                $container->make(Dispatcher::class)->dispatch(new ToolCalled(
-                    $this->connection,
-                    is_string($call['name'] ?? null) ? $call['name'] : '',
-                    is_string($call['id'] ?? null) ? $call['id'] : '',
-                    is_string($call['toolset_name'] ?? null) ? $call['toolset_name'] : null,
-                    is_array($call['input'] ?? null) ? $call['input'] : [],
-                    $result,
-                    ($result['is_error'] ?? false) === true,
-                ));
-            }
-        });
+        return $runner->onToolCall(fn (array $call, array $result, ?Throwable $error) => self::toolCalled($this->connection, $call, $result, $error));
     }
 
     /**
@@ -257,20 +234,6 @@ class Messages implements AutoResumes, MessagesContract
         }
 
         return $text;
-    }
-
-    /**
-     * A `ToolContract` class (a toolset's handler) the container builds; a binding can resolve its name to anything.
-     */
-    private static function handler(Container $container, string $class): ToolContract
-    {
-        $handler = $container->make($class);
-
-        if (! $handler instanceof ToolContract) {
-            throw new InvalidArgumentException("The container resolved the tool [{$class}] to ".get_debug_type($handler).', not a ToolContract.');
-        }
-
-        return $handler;
     }
 
     /**

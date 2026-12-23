@@ -8,7 +8,13 @@ This release requires `mozex/anthropic-php` 1.19. Read its [upgrade notes](https
 
 **Likelihood Of Impact: Very Low**
 
-`Anthropic::agents()`, `Anthropic::environments()` and `Anthropic::sessions()` return the client's resources for Claude Managed Agents. A `Connection` subclass that declares one of the three with another signature no longer loads.
+`Anthropic::agents()` and `Anthropic::environments()` return the client's resources for Claude Managed Agents, and `Anthropic::sessions()` returns this package's own, around the client's. A `Connection` subclass that declares one of the three with another signature no longer loads.
+
+### A New Config Key
+
+**Likelihood Of Impact: Very Low**
+
+`session_tools.store` names the cache store that keeps which of a Managed Agents session's tool calls ran. Without it in a `config/anthropic.php` you published earlier, that's the default store. To choose another, add `'session_tools' => ['store' => env('ANTHROPIC_SESSION_TOOLS_STORE')]` to it.
 
 ## To 1.18.0
 

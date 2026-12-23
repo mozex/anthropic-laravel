@@ -31,7 +31,7 @@ use Throwable;
  * @method static \Anthropic\Resources\UserProfiles userProfiles()
  * @method static \Anthropic\Resources\Agents agents()
  * @method static \Anthropic\Resources\Environments environments()
- * @method static \Anthropic\Resources\Sessions sessions()
+ * @method static \Anthropic\Laravel\Resources\Sessions sessions()
  * @method static \Anthropic\Laravel\Connection withOptions(array<string, mixed> $options)
  * @method static \Anthropic\Responses\Raw\RawResponse request(string $method, string $path, array<string, mixed> $parameters = [])
  * @method static \Anthropic\Laravel\Batches\PendingBatch batch(array<int, array<string, mixed>> $requests)
