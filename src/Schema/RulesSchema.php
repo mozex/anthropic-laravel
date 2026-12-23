@@ -55,7 +55,10 @@ class RulesSchema
         $lookedFor = array_merge(...array_map(self::lookedFor(...), array_values($lists)));
 
         foreach ($lists as $field => $list) {
-            $tree = self::insert($tree, self::path((string) $field), $list, in_array((string) $field, $lookedFor, true));
+            // the names on the way to the field, as rules write them: `contact`, then `contact.email`
+            $segments = preg_split('/(?<!\\\\)\./', (string) $field) ?: [(string) $field];
+            $named = array_map(fn (int $index): bool => in_array(implode('.', array_slice($segments, 0, $index + 1)), $lookedFor, true), array_keys($segments));
+            $tree = self::insert($tree, self::path((string) $field), $list, $named);
         }
 
         return self::object($tree, $sent);
@@ -85,20 +88,20 @@ class RulesSchema
      * @param  array<array-key, mixed>  $tree
      * @param  non-empty-list<string>  $path
      * @param  list<mixed>  $rules
-     * @param  bool  $lookedFor  whether another field's rule looks for this one
+     * @param  list<bool>  $lookedFor  for each part of the path, whether another field's rule looks for the field it names
      * @return array<array-key, mixed>
      */
-    private static function insert(array $tree, array $path, array $rules, bool $lookedFor): array
+    private static function insert(array $tree, array $path, array $rules, array $lookedFor): array
     {
         $segment = $path[0];
         $path = array_slice($path, 1);
         $node = is_array($tree[$segment] ?? null) ? $tree[$segment] : [];
+        $node['lookedFor'] = $lookedFor[0] ?? false;
 
         if ($path === []) {
             $node['rules'] = $rules;
-            $node['lookedFor'] = $lookedFor;
         } else {
-            $node['children'] = self::insert(is_array($node['children'] ?? null) ? $node['children'] : [], $path, $rules, $lookedFor);
+            $node['children'] = self::insert(is_array($node['children'] ?? null) ? $node['children'] : [], $path, $rules, array_slice($lookedFor, 1));
         }
 
         $tree[$segment] = $node;
@@ -196,7 +199,7 @@ class RulesSchema
      */
     private static function isAskedFor(array $node): bool
     {
-        if (($node['optional'] ?? false) === true) {
+        if (($node['optional'] ?? false) === true || ($node['lookedFor'] ?? false) === true) {
             return false;
         }
 
@@ -206,7 +209,7 @@ class RulesSchema
 
         $names = self::names($node);
 
-        return in_array('nullable', $names, true) && ($node['lookedFor'] ?? false) !== true
+        return in_array('nullable', $names, true)
             && array_filter($names, fn (string $name): bool => in_array($name, ['sometimes', 'filled'], true) || str_starts_with($name, 'missing')) === [];
     }
 
@@ -249,8 +252,8 @@ class RulesSchema
             $schema = self::withEnum($schema, $type === null && $children === []);
         }
 
-        // Laravel's `required` fails an empty list
-        if ($schema['type'] === 'array' && in_array('required', $names, true)) {
+        // Laravel's `required` and `filled` fail an empty list
+        if ($schema['type'] === 'array' && array_intersect(['required', 'filled'], $names) !== []) {
             $schema['minItems'] = max(1, is_int($schema['minItems'] ?? null) ? $schema['minItems'] : 1);
         }
 

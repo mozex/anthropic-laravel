@@ -425,7 +425,7 @@ test('rules give the schema the validator agrees with', function (array $rules, 
     'in values that read back as written' => [['score' => 'numeric|in:0.5,1,1.5'], ['score' => ['type' => 'number', 'enum' => [0.5, 1, 1.5]]]],
     'in values that do not, as strings' => [['score' => 'numeric|in:0.5,1.0'], ['score' => ['type' => 'string', 'enum' => ['0.5', '1.0']]]],
     'an array in, cast to its items' => [['ids' => 'required|array|in:1,2', 'ids.*' => 'integer'], ['ids' => ['type' => 'array', 'items' => ['type' => 'integer', 'enum' => [1, 2]], 'minItems' => 1]]],
-    'a required list, empty for Laravel when it has no item' => [['tags' => 'required|array|min:0', 'more' => 'required|array|min:2', 'rest' => 'array'], ['tags' => ['type' => 'array', 'minItems' => 1], 'more' => ['type' => 'array', 'minItems' => 2], 'rest' => ['type' => 'array']]],
+    'a required list, empty for Laravel when it has no item' => [['tags' => 'required|array|min:0', 'more' => 'required|array|min:2', 'rest' => 'array', 'some' => 'filled|array'], ['tags' => ['type' => 'array', 'minItems' => 1], 'more' => ['type' => 'array', 'minItems' => 2], 'rest' => ['type' => 'array'], 'some' => ['type' => 'array', 'minItems' => 1]]],
     'declined beside a rule that types the field or lists its values' => [['a' => 'declined|in:no,off', 'b' => 'declined|integer', 'c' => 'declined|string', 'd' => 'declined|boolean'], [
         'a' => ['type' => 'string', 'enum' => ['no', 'off']],
         'b' => ['type' => 'integer'],
@@ -497,6 +497,11 @@ test('a nullable field that another field\'s rule looks for is not asked for, si
     expect($sent(['company_id' => 'nullable|integer', 'company_name' => 'exclude_with:company_id|string']))->toBe([])
         ->and($sent(['email' => 'nullable|email', 'fax' => 'nullable|string', 'phone' => 'missing_with_all:email, fax|string']))->toBe([])
         ->and($sent(['a.b' => 'nullable|string', 'c' => 'present_with:a.b']))->toBe([])
+        // the parent of one, which has no rules of its own, and a name with a dot in it
+        ->and($sent(['contact.email' => 'nullable|email', 'summary' => 'exclude_with:contact|string']))->toBe([])
+        ->and($sent(['people.*.phone' => 'nullable|string', 'note' => 'missing_with:people|string']))->toBe([])
+        ->and($sent(['user\.id' => 'nullable|integer', 'name' => 'missing_with:user\.id|string']))->toBe([])
+        ->and($sent(['contact.email' => 'nullable|email', 'contact.phone' => 'nullable|string', 'fax' => 'missing_with:contact.email|string']))->toBe(['contact'])
         // `required_with` reads a null as missing
         ->and($sent(['email' => 'nullable|email', 'name' => 'required_with:email|string']))->toBe(['email']);
 });

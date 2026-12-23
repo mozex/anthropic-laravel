@@ -56,7 +56,7 @@ This release requires `mozex/anthropic-php` 1.17. Read its [upgrade notes](https
 
 With a rules array, `structured()` asks Claude for every `nullable` field, with `null` for one it has nothing for, where Claude could leave the field out even when your input had its value. So `validated()` can hold a key with `null` that used to be missing: `$data['seats'] ?? 1` reads the same, `array_key_exists('seats', $data)` doesn't. `sometimes|nullable` keeps a field optional. A nullable parameter of a class is asked for too, as the client's notes say.
 
-Three rules changed with it, in a tool's `input_schema` too. A field with `accepted`, `declined` or `present` is required, since Laravel fails data without it, unless it's `sometimes`; so a call that leaves one out is answered with an error. `declined` makes a field no other rule types a boolean that's `false`. `required|array` asks for one item at least. And a `nullable` field with `in:`, `Rule::in()` or `Rule::enum()`, or a `->nullable()->enum([...])` of the schema builder, works, where the API answered it with a 400.
+Three rules changed with it, in a tool's `input_schema` too. A field with `accepted`, `declined` or `present` is required, since Laravel fails data without it, unless it's `sometimes`; so a call that leaves one out is answered with an error. `declined` makes a field no other rule types a boolean that's `false`. `required|array` and `filled|array` ask for one item at least. And a `nullable` field with `in:`, `Rule::in()` or `Rule::enum()`, or a `->nullable()->enum([...])` of the schema builder, works, where the API answered it with a 400.
 
 ### A Stream That Fails Is Closed, And toTextStream() Reports One Cut Off
 
