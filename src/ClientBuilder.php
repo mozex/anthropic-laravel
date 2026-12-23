@@ -8,7 +8,7 @@ use Anthropic\Client;
 use Anthropic\Credentials\Credentials;
 use Anthropic\Credentials\WorkloadIdentity;
 use Anthropic\Factory;
-use Anthropic\Laravel\Budgets\Budget;
+use Anthropic\Laravel\Budgets\ResumeApprovals;
 use Anthropic\Laravel\Exceptions\ApiKeyIsMissing;
 use Anthropic\Laravel\Ledger\RecordsStreamUsage;
 use Anthropic\Laravel\Middleware\AddsToContext;
@@ -17,7 +17,6 @@ use Anthropic\Laravel\Middleware\RecordsInTelescope;
 use Anthropic\Laravel\Support\CachedTokens;
 use Anthropic\Middleware\RefusalFallbackMiddleware;
 use Anthropic\Platforms\Platform;
-use Anthropic\Resumption\PausedTurn;
 use GuzzleHttp\Client as GuzzleClient;
 use GuzzleHttp\HandlerStack;
 use Illuminate\Contracts\Cache\Factory as CacheFactory;
@@ -78,6 +77,7 @@ class ClientBuilder
             throw new InvalidArgumentException("The Anthropic [{$connection}] connection has both max_resumes and fallback_models, which can't be combined: turn one off (a connection of its own can set max_resumes to 0 or fallback_models to []), or send the `fallbacks` parameter for refusals.");
         }
 
+        $approvals = new ResumeApprovals;
         $factory = (new Factory)->withConfig([
             'api_key' => $apiKey,
             'auth_token' => $authToken,
@@ -90,7 +90,7 @@ class ClientBuilder
             'betas' => self::betas($config['beta'] ?? []),
             'max_retries' => $config['max_retries'] ?? null,
             'max_resumes' => $config['max_resumes'] ?? null,
-            'middleware' => self::middleware($app, $config, $connection),
+            'middleware' => self::middleware($app, $config, $connection, $approvals),
             'http_client' => self::httpClient($app, $config),
             // Applied last, so a header set here wins over the ones the keys above produce.
             'headers' => $config['headers'] ?? [],
@@ -98,7 +98,7 @@ class ClientBuilder
 
         // the config's limit again (validated above), with the enforced budgets' say before each resume
         if (($resumes = self::maxResumes($config)) > 0) {
-            $factory = $factory->withAutoResume($resumes, static fn (PausedTurn $turn): bool => Budget::allowAnother($turn));
+            $factory = $factory->withAutoResume($resumes, $approvals->allows(...));
         }
 
         if ($platform !== null) {
@@ -354,7 +354,7 @@ class ClientBuilder
      * @param  array<array-key, mixed>  $config
      * @return list<callable>
      */
-    private static function middleware(Container $app, #[SensitiveParameter] array $config, string $connection): array
+    private static function middleware(Container $app, #[SensitiveParameter] array $config, string $connection, ResumeApprovals $approvals): array
     {
         $middleware = [];
         $fallbackModels = self::fallbackModels($config);
@@ -367,7 +367,7 @@ class ClientBuilder
         $http = is_array($config['http'] ?? null) ? $config['http'] : [];
 
         if ($app->bound(Dispatcher::class)) {
-            $middleware[] = new DispatchesEvents(static fn (): Dispatcher => $app->make(Dispatcher::class), $connection, ($http['laravel_events'] ?? null) === true);
+            $middleware[] = new DispatchesEvents(static fn (): Dispatcher => $app->make(Dispatcher::class), $connection, ($http['laravel_events'] ?? null) === true, $approvals);
         }
 
         // Inside the fallback, like the events, so each attempt and each fallback hop is recorded on its own.

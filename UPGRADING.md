@@ -14,7 +14,7 @@ This release requires `mozex/anthropic-php` 1.18. Read its [upgrade notes](https
 
 **Likelihood Of Impact: Very Low**
 
-With Resumable Messages enabled, a tool call that was cut before its input was whole no longer sends a `tool-input-available` part, so a client-side tool can't run on half an input.
+A tool call that was cut before its input was whole, at `max_tokens` for example, no longer sends a `tool-input-available` part. It went out with an empty input, which a client-side tool then ran on.
 
 ## To 1.17.0
 

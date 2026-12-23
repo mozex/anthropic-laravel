@@ -7,6 +7,7 @@ namespace Anthropic\Laravel\Middleware;
 use Anthropic\Exceptions\ConnectionException;
 use Anthropic\Exceptions\TimeoutException;
 use Anthropic\Laravel\Budgets\Budget;
+use Anthropic\Laravel\Budgets\ResumeApprovals;
 use Anthropic\Laravel\Events\RateLimited;
 use Anthropic\Laravel\Events\RequestFailed;
 use Anthropic\Laravel\Events\RequestSending;
@@ -52,6 +53,7 @@ class DispatchesEvents
         private readonly Closure $events,
         private readonly string $connection = 'default',
         private readonly bool $laravelEvents = false,
+        private readonly ?ResumeApprovals $approvals = null,
     ) {}
 
     /**
@@ -68,14 +70,15 @@ class DispatchesEvents
             }
         }
 
-        // A used-up budget refuses a billed call (a Messages request or a batch) before it's sent.
+        // A used-up budget refuses a billed call (a Messages request or a batch) before it's sent, but never a retry of a
+        // resuming one it let through.
         $budgets = Attribution::current()['budgets'];
         $path = $request->getUri()->getPath();
         $posted = $request->getMethod() === 'POST';
         // a usage report's path ends the same way, and is read with a GET
         $messages = $posted && str_ends_with($path, '/messages');
 
-        if ($budgets !== [] && $posted && ($messages || str_ends_with($path, '/messages/batches'))) {
+        if ($budgets !== [] && $posted && ($messages || str_ends_with($path, '/messages/batches')) && $this->approvals?->covers(static fn (): ?array => self::json($request)) !== true) {
             Budget::ensureEach(Budget::all($budgets));
         }
 

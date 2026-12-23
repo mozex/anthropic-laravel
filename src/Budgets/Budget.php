@@ -218,16 +218,22 @@ class Budget
     /**
      * Whether the enforced budgets have room for the request that resumes a paused turn: what it has used so far is paid
      * for, so the turn is given back as it is rather than lost to `BudgetExceeded`. A stream is charged when it ends, so
-     * its usage counts here.
+     * its usage counts here. A cache that fails says no, reported: the reply is billed already, as in `chargeQuietly()`.
      *
      * @internal
      */
     public static function allowAnother(PausedTurn $turn): bool
     {
-        foreach (self::all() as $budget) {
-            if ($budget->exceeded() || ($turn->streamed && $budget->remaining() <= $budget->tokensOf($turn->message->usage))) {
-                return false;
+        try {
+            foreach (self::all() as $budget) {
+                if ($budget->exceeded() || ($turn->streamed && $budget->remaining() <= $budget->tokensOf($turn->message->usage))) {
+                    return false;
+                }
             }
+        } catch (Throwable $e) {
+            report($e);
+
+            return false;
         }
 
         return true;

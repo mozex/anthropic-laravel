@@ -156,6 +156,16 @@ test('the Livewire trait streams each delta into its target on Livewire 3 and 4,
     expect($livewire->streamed)->toBe([['answer', 'Okay', true], ['answer', 'Okay,', true]]);
 })->with([LivewireThreeComponent::class, LivewireFourComponent::class]);
 
+test('the Livewire trait returns the text it showed when the reply stopped inside it', function () {
+    $stream = deltasStream(['An ', 'ind'], [
+        ['type' => 'content_block_stop', 'index' => 0, 'incomplete' => true],
+        ['type' => 'message_delta', 'delta' => ['stop_reason' => 'max_tokens', 'stop_sequence' => null], 'usage' => ['output_tokens' => 89]],
+        ['type' => 'message_stop'],
+    ]);
+
+    expect((new LivewireThreeComponent)->ask($stream))->toBe('An ind');
+});
+
 test('a stream that fails in the Livewire trait or a broadcast ends there, so the thread it was a turn of is free', function (Closure $read) {
     $fake = Anthropic::fake([deltasStream(['Okay', ',']), CreateResponse::fake()]);
     $thread = Anthropic::messages()->thread(['model' => 'claude-sonnet-5-6', 'max_tokens' => 1024]);

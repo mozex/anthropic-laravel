@@ -6,13 +6,16 @@ use Anthropic\Exceptions\InvalidArgumentException as ConfigValueIsInvalid;
 use Anthropic\Laravel\ClientBuilder;
 use Anthropic\Laravel\Events\RequestSending;
 use Anthropic\Laravel\Events\UsageRecorded;
+use Anthropic\Laravel\Exceptions\BudgetExceeded;
 use Anthropic\Laravel\Facades\Anthropic;
 use Anthropic\Responses\Messages\CreateResponse;
 use Anthropic\Responses\Models\ListResponse;
 use Anthropic\Testing\Responses\Fixtures\Messages\CreateResponseFixture;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\RateLimiter;
 use Tests\TestCase;
 
 uses(TestCase::class);
@@ -23,7 +26,7 @@ dataset('modes', ['whole' => [false], 'streamed' => [true]]);
  * The docs' paused response, or the one that ends its turn, as the API answers a whole or a streamed request. Each used
  * 10 tokens in and 20 out, and one that resumes sends the cut text again from its start.
  */
-function resumableAnswer(bool $streamed, ?string $token, bool $resuming = true): Closure
+function resumableAnswer(bool $streamed, ?string $token, bool $resuming = true, int $cached = 0): Closure
 {
     // composed: the resumption page's paused response with a model and a usage, and the text it stops inside made whole
     $text = $token === null ? 'An index speeds up' : 'An ind';
@@ -33,7 +36,7 @@ function resumableAnswer(bool $streamed, ?string $token, bool $resuming = true):
         'content' => $token === null ? [['type' => 'text', 'text' => $text]] : [],
         'incomplete_content' => $token === null ? [] : [['type' => 'incomplete_text', 'text' => $text, 'citations' => null]],
         'stop_reason' => $details['type'], 'stop_sequence' => null, 'stop_details' => $details,
-        'usage' => ['input_tokens' => 10, 'output_tokens' => 20],
+        'usage' => ['input_tokens' => 10, 'output_tokens' => 20, ...($cached > 0 ? ['cache_read_input_tokens' => $cached] : [])],
     ];
 
     if (! $streamed) {
@@ -41,7 +44,7 @@ function resumableAnswer(bool $streamed, ?string $token, bool $resuming = true):
     }
 
     $events = [
-        ['type' => 'message_start', 'message' => [...$message, 'content' => [], 'incomplete_content' => [], 'stop_reason' => null, 'stop_details' => null, 'usage' => ['input_tokens' => 10, 'output_tokens' => 1]]],
+        ['type' => 'message_start', 'message' => [...$message, 'content' => [], 'incomplete_content' => [], 'stop_reason' => null, 'stop_details' => null, 'usage' => [...$message['usage'], 'output_tokens' => 1]]],
         ['type' => 'content_block_start', 'index' => 0, 'content_block' => ['type' => 'text', 'text' => '']],
         ['type' => 'content_block_delta', 'index' => 0, 'replayed' => $resuming, 'delta' => ['type' => 'text_delta', 'text' => 'An ind']],
         ...($token === null ? [['type' => 'content_block_delta', 'index' => 0, 'replayed' => false, 'delta' => ['type' => 'text_delta', 'text' => 'ex speeds up']]] : []),
@@ -56,9 +59,11 @@ function resumableAnswer(bool $streamed, ?string $token, bool $resuming = true):
 /**
  * A client whose requests are answered with a paused response for each token, then the one that ends the turn.
  */
-function answerPaused(bool $streamed, string ...$tokens): void
+function answerPaused(bool $streamed, string|int ...$tokens): void
 {
-    $answers = [...array_map(fn (string $token, int $index): Closure => resumableAnswer($streamed, $token, $index > 0), $tokens, array_keys($tokens)), resumableAnswer($streamed, null)];
+    $cached = $tokens['cached'] ?? 0;
+    unset($tokens['cached']);
+    $answers = [...array_map(fn (string $token, int $index): Closure => resumableAnswer($streamed, $token, $index > 0, $cached), $tokens, array_keys($tokens)), resumableAnswer($streamed, null, cached: $cached)];
 
     Http::fake(['*' => function () use (&$answers) {
         return (array_shift($answers) ?? throw new LogicException('No answer left.'))();
@@ -132,6 +137,68 @@ test('an enforced budget that\'s used up stops the resuming, and never costs the
     'after the first request' => [30, 1],
     'partway' => [50, 2],
 ]);
+
+test('a budget that counts rate tokens beside a billed one is held to its own count, cache reads apart', function (bool $streamed, int $billed, int $rate, int $requests) {
+    config(['anthropic.max_resumes' => 5]);
+    // each request bills 130 tokens, 100 of them cache reads, which rate limits leave out
+    answerPaused($streamed, 'token-1', 'token-2', 'token-3', cached: 100);
+    Anthropic::budget('user:7')->perDay($billed)->clear();
+    Anthropic::budget('model:opus')->perMinute($rate)->clear();
+    Anthropic::budget('user:7')->perDay($billed)->enforce();
+    Anthropic::budget('model:opus')->perMinute($rate)->counting('rate')->enforce();
+
+    resumableReply($streamed);
+
+    Http::assertSentCount($requests);
+    expect(Anthropic::budget('user:7')->perDay($billed)->remaining())->toBe(max(0, $billed - 130 * $requests))
+        ->and(Anthropic::budget('model:opus')->perMinute($rate)->remaining())->toBe(max(0, $rate - 30 * $requests));
+})->with('modes')->with([
+    'the billed one runs out' => [260, 1000, 2],
+    'the rate one runs out' => [10000, 90, 3],
+]);
+
+test('a budget store that fails while a turn is paused gives the reply back, reported', function (bool $streamed) {
+    config(['anthropic.max_resumes' => 5]);
+    Exceptions::fake();
+    $answer = resumableAnswer($streamed, 'token-1', false);
+    Http::fake(['*' => function () use ($answer) {
+        RateLimiter::partialMock()->shouldReceive('tooManyAttempts')->andThrow(new RuntimeException('Connection refused'));
+
+        return $answer();
+    }]);
+    Anthropic::budget('user:7')->perDay(1000)->clear();
+    Anthropic::budget('user:7')->perDay(1000)->enforce();
+
+    expect(resumableReply($streamed)->resumptionToken())->toBe('token-1');
+
+    Http::assertSentCount(1);
+    Exceptions::assertReported(fn (RuntimeException $e): bool => $e->getMessage() === 'Connection refused');
+})->with('modes');
+
+test('a retry of a resuming request goes out though the budget ran out while it waited', function (bool $streamed) {
+    config(['anthropic.max_resumes' => 5, 'anthropic.max_retries' => 1]);
+    $answers = [
+        resumableAnswer($streamed, 'token-1', false),
+        function () {
+            // another worker's call takes the rest
+            Anthropic::budget('user:7')->perDay(1000)->charge(5000);
+
+            return Http::response(['type' => 'error', 'error' => ['type' => 'overloaded_error', 'message' => 'Overloaded']], 529, ['retry-after-ms' => '1']);
+        },
+        resumableAnswer($streamed, null),
+    ];
+    Http::fake(['*' => function () use (&$answers) {
+        return array_shift($answers)();
+    }]);
+    Anthropic::budget('user:7')->perDay(1000)->clear();
+    Anthropic::budget('user:7')->perDay(1000)->enforce();
+
+    expect(resumableReply($streamed)->content[0]->text)->toBe('An index speeds up');
+
+    // a turn of its own is still refused, one that carries a token by hand too
+    expect(fn () => Anthropic::messages()->create(['model' => 'claude-opus-5-6', 'max_tokens' => 1, 'messages' => [], 'resumption' => ['type' => 'enabled', 'token' => 'token-9']]))->toThrow(BudgetExceeded::class);
+    Http::assertSentCount(3);
+})->with('modes');
 
 test('max_resumes and fallback_models on one connection are named as the mistake they are', function () {
     config(['anthropic.max_resumes' => 2, 'anthropic.fallback_models' => ['claude-opus-4-8']]);

@@ -34,7 +34,11 @@ trait InteractsWithClaudeStreams
                 $this->stream(to: $to, content: $replace ? $text : $delta, replace: $replace || $first);
             }
 
-            return $stream->finalText();
+            $message = $stream->finalMessage();
+            $cut = $message->incomplete_content[0] ?? null;
+
+            // with Resumable Messages, a text the reply stopped inside is apart from its content; it was shown, so it's kept
+            return $stream->finalText().($cut?->type === 'incomplete_text' ? (string) $cut->text : '');
         } catch (Throwable $e) {
             // a stream that failed ends here, and frees the thread or conversation it's a turn of, which the exception's
             // trace can keep it from

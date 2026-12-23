@@ -323,7 +323,7 @@ class StreamResponse extends MessagesStreamResponse
     }
 
     /**
-     * @param  array<int, array{0: string, 1: string, 2: ?string, 3?: bool}|null>  $open
+     * @param  array<int, array{0: string, 1: string, 2: ?string, 3?: bool, 4?: string}|null>  $open
      * @param  array<string, true>  $sources
      * @return Generator<int, array<string, mixed>>
      */
@@ -367,6 +367,8 @@ class StreamResponse extends MessagesStreamResponse
 
                 yield ['type' => 'reasoning-delta', 'id' => $id, 'delta' => (string) $delta->thinking];
             } elseif ($delta->type === 'input_json_delta' && $kind === 'tool-input' && (string) $delta->partial_json !== '') {
+                $open[$index][4] = ($open[$index][4] ?? '').$delta->partial_json;
+
                 yield ['type' => 'tool-input-delta', 'toolCallId' => $id, 'inputTextDelta' => $delta->partial_json];
             } elseif ($delta->type === 'citations_delta' && is_string($delta->citation['url'] ?? null)) {
                 $url = $delta->citation['url'];
@@ -385,11 +387,12 @@ class StreamResponse extends MessagesStreamResponse
         } elseif ($event->type === 'content_block_stop' && isset($open[$index])) {
             [$kind, $id, $name] = $open[$index];
             $started = $open[$index][3] ?? true;
+            $json = $open[$index][4] ?? '';
             unset($open[$index]);
 
             if ($kind === 'tool-input') {
-                // a call cut before its input was whole never runs
-                if ($event->incomplete === true) {
+                // a call cut before its input was whole never runs: the API says so only with Resumable Messages enabled
+                if ($event->incomplete === true || ($json !== '' && json_decode($json) === null)) {
                     return;
                 }
 

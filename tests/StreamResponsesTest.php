@@ -168,20 +168,20 @@ test('a tool input reaches the browser as Claude wrote it, an empty object insid
         ->toContain('data: {"type":"tool-input-available","toolCallId":"toolu_01T1x1fJ34qAmk2tNTrN7Up6","toolName":"search_orders","input":'.$json."}\n\n");
 })->with(['{"filter":{},"tags":[],"page":1}', '{}']);
 
-test('a tool call cut before its input was whole is never handed to the browser as one to run', function () {
+test('a tool call cut before its input was whole is never handed to the browser as one to run', function (array $stop) {
     $message = CreateResponse::fake(['stop_reason' => 'max_tokens'])->toArray();
     Anthropic::fake([CreateStreamedResponse::fake([
         ['type' => 'message_start', 'message' => [...$message, 'content' => [], 'stop_reason' => null]],
         ['type' => 'content_block_start', 'index' => 0, 'content_block' => ['type' => 'tool_use', 'id' => 'toolu_01T1x1fJ34qAmk2tNTrN7Up6', 'name' => 'refund', 'input' => new ArrayObject]],
         ['type' => 'content_block_delta', 'index' => 0, 'delta' => ['type' => 'input_json_delta', 'partial_json' => '{"amount":10']],
-        ['type' => 'content_block_stop', 'index' => 0, 'incomplete' => true],
+        ['type' => 'content_block_stop', 'index' => 0, ...$stop],
         ['type' => 'message_stop'],
     ])]);
 
     expect($this->get(streamRoute('toVercelStream'))->streamedContent())
         ->toContain('"inputTextDelta":"{\\"amount\\":10"')
         ->not->toContain('tool-input-available');
-});
+})->with(['with Resumable Messages' => [['incomplete' => true]], 'without' => [[]]]);
 
 test('a browser response that fails ends its stream, so a thread it was a turn of is free', function (string $response) {
     Exceptions::fake();

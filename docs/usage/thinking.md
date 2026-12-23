@@ -61,7 +61,8 @@ $message = Anthropic::messages()->createStreamed([
     'messages' => $messages,
 ])->onThinking(function (string $title) use ($channel): void {
     if (trim($title) !== '') {
-        Broadcast::on($channel)->as('claude.status')->with(['title' => trim($title)])->sendNow();
+        // a status line that can't be sent is reported, and never costs the reply
+        rescue(fn () => Broadcast::on($channel)->as('claude.status')->with(['title' => trim($title)])->sendNow());
     }
 })->broadcastTo($channel);
 ```

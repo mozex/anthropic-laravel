@@ -209,7 +209,7 @@ foreach ($stream as $response) {
 | `content_block_start` | Start of each content block | Block type and index |
 | `content_block_delta` | Multiple times per block | Incremental content (text, JSON fragments, thinking) |
 | `content_block_stop` | End of each content block | Block index |
-| `message_delta` | Once, near the end | Stop reason, `stop_details` on a refusal, the code execution `container`, and final usage |
+| `message_delta` | Near the end, and at each pause of a [resumed turn](./resumption.md) with a null stop reason | Stop reason, `stop_details` on a refusal, the code execution `container`, and final usage |
 
 The client skips `ping` and ends the loop at `message_stop`. Any other event type reaches your loop, including ones the API adds later, so check `$event->type` rather than assuming this table is complete. An error mid-stream throws an `ErrorException` (see [Error Handling](../reference/error-handling.md)).
 

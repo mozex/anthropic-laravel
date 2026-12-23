@@ -10,7 +10,7 @@ ANTHROPIC_MAX_RESUMES=3
 ANTHROPIC_MAX_RETRIES=2
 ```
 
-Every Messages call that stops at `max_tokens`, at the API's own time limit or with `pause_turn` now goes on in up to three more requests, and you get one reply:
+A Messages call that stops at `max_tokens`, at the API's own time limit or with `pause_turn` now goes on in up to three more requests, and you get one reply:
 
 ```php
 use Anthropic\Laravel\Facades\Anthropic;
@@ -33,7 +33,7 @@ Turn retries on with it. A resuming request is retried on its own and never star
 
 Each resuming request is billed and sends the answer so far as input. The events fire for every request. The [usage ledger](./usage-ledger.md) gets a row per request for `create()`, and one row for a whole stream.
 
-An enforced [token budget](./token-budgets.md) that runs out partway stops the resuming. You get the reply as it stands instead of a `BudgetExceeded`, so what was paid for isn't lost.
+An enforced [token budget](./token-budgets.md) that runs out partway stops the resuming. You get the reply as it stands instead of a `BudgetExceeded`, so what was paid for isn't lost. A stream spends its budget when it ends, so one you open in `during()` and read outside the callback isn't held to it, resumes included.
 
 ## Replies that come back unfinished
 
@@ -47,7 +47,7 @@ if (in_array($response->stop_reason, ['max_tokens', 'server_timeout'], true)) {
 }
 ```
 
-Short replies often get no token, and neither do most requests with a strict tool or an output format, so keep this check. For one call without it, pass `'resumption' => ['type' => 'disabled']`.
+The API gives tokens to long replies: one cut at 16,384 tokens can come back without any, so raise `max_tokens` before you count on this. Most requests with a strict tool or an output format get none either, so keep the check. For one call without it, pass `'resumption' => ['type' => 'disabled']`. A turn of a [message thread](./threads.md) isn't resumed.
 
 ## Timeouts
 
