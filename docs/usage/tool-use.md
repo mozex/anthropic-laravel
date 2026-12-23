@@ -116,6 +116,8 @@ A long run belongs in a queued job, since each turn is an API call. A retried jo
 
 The runner works over a [message thread](./threads.md), so each request after the first sends only its new messages; pass `thread: false` to send the whole history every time. Run over a thread of your own (`thread: $thread`) and a run Claude refuses is taken back whole, as `runTools()` on a [stored conversation](./conversations.md) does.
 
+With [`max_resumes`](./resumption.md) set, a turn cut at `max_tokens` goes on by itself. When one stops at that limit all the same, the run ends there. To go on with it, run over a thread of your own (`thread: $thread`) or a stored conversation, which is paused then: another run over it without a message resumes the turn and answers all of its calls, those made before the pause included.
+
 With `stream: true` each turn comes as the package's own stream, read inside the loop: once the loop body is done with a turn, the runner reads the rest and moves on. So a turn can't be handed to `toEventStream()` or the other browser responses, which read their stream after the controller returns. To stream a whole run to the browser, read every turn inside one response:
 
 ```php

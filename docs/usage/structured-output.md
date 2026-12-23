@@ -49,7 +49,7 @@ Constraints Claude doesn't take, like a string's `max`, move into the property's
 
 ## When the reply doesn't fit
 
-A reply that fails the check gets one more try. The reply and the list of what's wrong go back to Claude, so expect a second billed call. `retries:` sets how many more tries it gets, and `0` turns the retry off. On models later than Claude 5.5 the API can end a reply that never matches the schema itself (`schema_enforcement_failed`): `structured()` then sends the same request again, out of the same tries. A turn that Claude paused for a server tool goes on, up to five times. A reply that still fails, a refusal, a reply cut off at `max_tokens` and one without JSON throw `Anthropic\Exceptions\StructuredOutputException`. A reply that fails the check and also calls one of your tools isn't retried.
+A reply that fails the check gets one more try. The reply and the list of what's wrong go back to Claude, so expect a second billed call. `retries:` sets how many more tries it gets, and `0` turns the retry off. On models later than Claude 5.5 the API can end a reply that never matches the schema itself (`schema_enforcement_failed`): `structured()` then sends the same request again, out of the same tries. A turn that Claude paused for a server tool goes on, up to five times, or as far as [`max_resumes`](./resumption.md) allows when you've set it. A reply that still fails, a refusal, a reply cut off at `max_tokens` and one without JSON throw `Anthropic\Exceptions\StructuredOutputException`. A reply that fails the check and also calls one of your tools isn't retried.
 
 ```php
 use Anthropic\Exceptions\StructuredOutputException;

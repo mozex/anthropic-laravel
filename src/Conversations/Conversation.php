@@ -137,8 +137,9 @@ class Conversation extends Model
 
     /**
      * Sends a turn, `$message` (a user message's text, a message, or a list of them) after anything staged, and stores
-     * it with its reply. A message Claude refuses isn't kept, and neither is what the turn sent beside it, or without one:
-     * the tool results a failed run left, a paused turn, a message sent again after its stream was cut off.
+     * it with its reply. Without a message, a turn that stopped early goes on where it stopped, for 24 hours when its reply
+     * holds a resumption token; one cut with none starts again, its new reply in the old one's place. A message Claude refuses isn't kept, and neither is what the turn sent beside it, or
+     * without one: the tool results a failed run left, a paused turn, a message sent again after its stream was cut off.
      *
      * @param  array<array-key, mixed>|string|null  $message
      * @param  array<string, mixed>  $parameters  fields of `create()` for this turn only
@@ -190,24 +191,30 @@ class Conversation extends Model
             $before = $thread->parameters();
             $own = array_diff_key($parameters, ['messages' => true, 'container' => true]);
             $unrun = $thread->fork();
+            $reply = null;
 
             try {
                 $replies = iterator_to_array(self::resource($this->anthropic_connection)
                     ->toolRunner([...$parameters, 'messages' => self::messageList($message)], $tools, $maxIterations, thread: $thread), false);
                 $reply = array_pop($replies) ?? throw new RuntimeException('The tool runner ended without a reply.');
             } finally {
-                $thread->update([...array_fill_keys(array_keys($own), null), ...array_intersect_key($before, $own)]);
+                // a refused run took its fields off the thread with it, and a paused turn it went back to has its own
+                if ($reply?->stop_reason !== 'refusal') {
+                    $thread->update([...array_fill_keys(array_keys($own), null), ...array_intersect_key($before, $own)]);
+                    // a paused turn goes on with the fields it had, or the API refuses it
+                    $thread->keepParameters($own);
+                }
             }
 
-            // what Claude refused stays out of the history, or every later turn that sends it is refused too. Output that
-            // never matched its schema costs the run its last reply alone: the calls it had answered ran, so its turns stay,
-            // their results waiting for a run without a message; a run that had none takes its message back
-            if ($reply->stop_reason === 'refusal' || (MessageThread::discards($reply) && ! $this->isNew($thread->lastMessage()))) {
+            // a run Claude refused is off the thread, or every later turn that sends it is refused too. Output that never
+            // matched its schema costs the run its last reply alone: the calls it had answered ran, so its turns stay, their
+            // results waiting for a run without a message; a run that had none takes its message back
+            if ($reply->stop_reason === 'schema_enforcement_failed' && ! $this->isNew($thread->lastMessage())) {
                 $thread->rewindTo($unrun);
             }
 
-            // what waited before the run was refused only when its first request was
-            if ($replies === []) {
+            // what waited before the run was refused only when its first turn was, however often that was resumed
+            if (array_filter($replies, fn (CreateResponse $one): bool => $one->resumptionToken() === null) === []) {
                 $this->takeBackRefused($thread, $reply, $message);
             }
 
@@ -411,20 +418,30 @@ class Conversation extends Model
     }
 
     /**
-     * The thread without a last reply whose tool calls weren't answered, a history the API would refuse.
+     * The thread without a last reply whose turn's tool calls weren't answered, in it or in a part before it that it went on
+     * from: a history the API would refuse. A paused turn stays, since it goes on as it is.
      */
     private static function answered(MessageThread $thread): MessageThread
     {
         $messages = $thread->messages();
-        $last = $messages[count($messages) - 1] ?? [];
-        $blocks = is_array($last['content'] ?? null) ? $last['content'] : [];
-        $calls = array_filter($blocks, fn (mixed $block): bool => is_array($block) && ($block['type'] ?? null) === 'tool_use');
 
-        if (($last['role'] ?? null) !== 'assistant' || $calls === []) {
+        if ($thread->isPaused()) {
             return $thread;
         }
 
-        return $thread->fork(count($messages) - 1);
+        foreach (array_reverse($messages) as $message) {
+            if (($message['role'] ?? null) !== 'assistant') {
+                break;
+            }
+
+            foreach (is_array($message['content'] ?? null) ? $message['content'] : [] as $block) {
+                if (is_array($block) && ($block['type'] ?? null) === 'tool_use') {
+                    return $thread->fork(count($messages) - 1);
+                }
+            }
+        }
+
+        return $thread;
     }
 
     /**

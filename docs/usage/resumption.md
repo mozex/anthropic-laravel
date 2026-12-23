@@ -47,7 +47,21 @@ if (in_array($response->stop_reason, ['max_tokens', 'server_timeout'], true)) {
 }
 ```
 
-The API gives tokens to long replies: one cut at 16,384 tokens can come back without any, so raise `max_tokens` before you count on this. Most requests with a strict tool or an output format get none either, so keep the check. For one call without it, pass `'resumption' => ['type' => 'disabled']`. A turn of a [message thread](./threads.md) isn't resumed.
+The API gives tokens to long replies: one cut at 16,384 tokens can come back without any, so raise `max_tokens` before you count on this. Most requests with a strict tool or an output format get none either, so keep the check. For one call without it, pass `'resumption' => ['type' => 'disabled']`.
+
+## Threads, conversations and tools
+
+[Message threads](./threads.md#long-answers), [stored conversations](./conversations.md#answers-that-stop-early) and the [tool runner](./tool-use.md#the-tool-runner) finish their turns the same way. A thread and a stored conversation also keep the token of a turn that stopped at your limit, one from a tool run over them included, so you can go on later without sending anything again:
+
+```php
+$reply = $conversation->send($request->input('message'));
+
+if ($reply->resumptionToken() !== null) {
+    ContinueReply::dispatch($conversation); // calls $conversation->send()
+}
+```
+
+`structured()` throws when a turn is still paused at the limit.
 
 ## Timeouts
 

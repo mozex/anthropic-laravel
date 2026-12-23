@@ -85,6 +85,21 @@ The third argument holds fields for that run only, such as `['max_tokens' => 409
 
 An MCP server's `authorization_token` is never stored with the conversation. Give `mcp_servers` with each turn instead: `$conversation->send($message, ['mcp_servers' => [$server->toArray()]])`.
 
+## Answers that stop early
+
+A long answer can stop at `max_tokens` with a token to go on by ([Resumable Messages](./resumption.md), beta). With `max_resumes` set, a turn goes on by itself up to that limit. After it, or with `'resumption' => ['type' => 'enabled']` among the conversation's fields instead, the token is stored with the reply, and a call without a message goes on where the answer stopped:
+
+```php
+$conversation->send();              // or stream()
+$conversation->runTools([LookupOrder::class]);
+```
+
+It works from any later request or job for 24 hours, and the fields the turn was given (`['max_tokens' => 40000]`) go again by themselves, except for the tokens of MCP servers. A run answers the calls Claude made before the pause along with the later ones. `$conversation->thread()->isPaused()` says whether there's a turn to go on with.
+
+Your user can also write something else. That ends the paused answer: Claude sees the text it was cut in, a tool call nobody answered is stored with a result saying it wasn't run, and the conversation goes on. An answer that stopped without a token, which happens to short ones, takes a message the same way, while `send()` without one starts that turn again.
+
+If Claude refuses to go on, the whole answer is taken back with the message that asked for it.
+
 ## When the system prompt or tools change
 
 Since Claude 5.1, the thinking in a conversation is tied to the `system`, `tools` and messages that came before it. Opus 5.6 and Sonnet 5.6 answer a 400 ("The block is bound to a different conversation") when one of them has changed: a `system` given for one run, a tool added later, or a deploy that rewords one sentence of a tool's description. In thread mode `runTools()` throws a `LogicException` instead, until you fork the conversation.

@@ -11,6 +11,7 @@ use Anthropic\Schema\Schema as ClientSchema;
 use Anthropic\Testing\Blocks;
 use Illuminate\JsonSchema\JsonSchema;
 use Illuminate\JsonSchema\Types\AnyOfType;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
 use Tests\TestCase;
@@ -355,6 +356,33 @@ test('a paused turn goes on in its container, and a schema that then fails gets 
         ->and($second['container'])->toBe('container_011CRrLVTn2mHGgrjvFXRUvj')
         // what the paused reply searched for isn't searched, and billed, again
         ->and(json_encode($third))->toBe(json_encode($second));
+});
+
+test('a turn paused with resumption on goes on with its token, or with resumption off when it has none', function () {
+    $details = fn (array $resumption): array => ['type' => 'pause_turn', 'resumption' => $resumption];
+    // composed: the pause_turn page's flow, with the resumption page's token
+    $paused = fn (string $text, array $resumption): CreateResponse => CreateResponse::fake(['content' => [Blocks::text($text)], 'stop_reason' => 'pause_turn', 'stop_details' => $details($resumption)]);
+    $fake = Anthropic::fake([$paused('One.', ['type' => 'available', 'token' => 'token-1']), $paused('Two.', ['type' => 'available', 'token' => 'token-2']), $paused('Three.', ['type' => 'unavailable']), CreateResponse::fake(['content' => [Blocks::text('Four.')], 'stop_reason' => 'pause_turn']), structuredReply()]);
+
+    expect(Anthropic::messages()->structured([...structuredRequest(), 'resumption' => ['type' => 'enabled'], 'betas' => ['resumption-2026-10-08']], StructuredContact::class)->email)->toBe('john@example.com');
+
+    [$first, $second, $third, $fourth, $fifth] = array_map(fn ($request): array => $request->args()[0], $fake->sent(Messages::class));
+
+    expect($second['resumption'])->toBe(['type' => 'enabled', 'token' => 'token-1'])
+        // the turn's replies on one message
+        ->and($third['messages'])->toBe([...$first['messages'], ['role' => 'assistant', 'content' => [Blocks::text('One.'), Blocks::text('Two.')]]])
+        ->and($third['resumption']['token'])->toBe('token-2')
+        ->and($fourth['resumption'])->toBe(['type' => 'disabled'])
+        ->and($fifth['resumption'])->toBe(['type' => 'disabled']);
+});
+
+test('a turn the connection stopped resuming throws, and isn\'t resumed by structured() itself', function () {
+    config(['anthropic.api_key' => 'sk-ant-test', 'anthropic.max_resumes' => 1, 'anthropic.http.laravel_client' => true]);
+    $paused = fn (string $token): array => ['id' => 'msg_01XFDUDYJgAACzvnptvVoYEL', 'type' => 'message', 'role' => 'assistant', 'model' => 'claude-opus-5-6', 'content' => [Blocks::text('Let me search.')], 'stop_reason' => 'pause_turn', 'stop_sequence' => null, 'stop_details' => ['type' => 'pause_turn', 'resumption' => ['type' => 'available', 'token' => $token]], 'usage' => ['input_tokens' => 10, 'output_tokens' => 20]];
+    Http::fake(['*' => Http::sequence([Http::response($paused('token-1')), Http::response($paused('token-2'))])]);
+
+    expect(fn () => Anthropic::messages()->structured(structuredRequest(), StructuredContact::class))->toThrow(StructuredOutputException::class, 'paused');
+    Http::assertSentCount(2);
 });
 
 test('a schema that fails after a correction gets the correction again', function () {

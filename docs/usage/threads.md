@@ -34,7 +34,7 @@ A thread lives as long as its PHP object. To carry a conversation from one reque
 use Anthropic\Laravel\Facades\Anthropic;
 use Illuminate\Support\Facades\Cache;
 
-Cache::put("support-chat:{$user->id}", json_encode($thread->toArray()), now()->addHour());
+Cache::put("support-chat:{$user->id}", json_encode($thread->toArray(), JSON_PRESERVE_ZERO_FRACTION), now()->addHour());
 
 $thread = Anthropic::messages()->thread(['model' => 'claude-sonnet-5-6', 'max_tokens' => 1024, 'tools' => $tools]);
 
@@ -51,11 +51,23 @@ A streamed turn's reply is only recorded when its stream ends, which for `toEven
 
 ```php
 return $thread->sendStream(['role' => 'user', 'content' => $request->input('message')])
-    ->onEnd(fn () => Cache::put("support-chat:{$user->id}", json_encode($thread->toArray()), now()->addHour()))
+    ->onEnd(fn () => Cache::put("support-chat:{$user->id}", json_encode($thread->toArray(), JSON_PRESERVE_ZERO_FRACTION), now()->addHour()))
     ->toEventStream();
 ```
 
 To keep a conversation in your database instead, every turn locked and stored, see [stored conversations](./conversations.md).
+
+## Long answers
+
+With [`max_resumes`](./resumption.md) set, a turn that runs into `max_tokens` goes on by itself on a thread too, and `send()` gives you the whole reply. When it stops at that limit, or an enforced token budget runs out, the reply holds a token and the thread is paused. `send()` without a message goes on from there, for 24 hours, so a queued job can pick it up later from the thread's JSON:
+
+```php
+if ($thread->isPaused()) {
+    $reply = $thread->send();
+}
+```
+
+A new message ends the paused turn instead, and Claude still sees the text it was cut in.
 
 ## What it handles for you
 

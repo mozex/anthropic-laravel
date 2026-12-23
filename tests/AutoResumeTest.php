@@ -231,3 +231,36 @@ test('every resuming request counts toward the longest call', function () {
         ->expectsOutputToContain('150s (3 requests of 50s)')
         ->assertSuccessful();
 });
+
+test('a thread\'s turn is finished by itself too, held to the enforced budgets, and can go on by hand after them', function (bool $streamed) {
+    config(['anthropic.max_resumes' => 5]);
+    answerPaused($streamed, 'token-1', 'token-2');
+    $budget = Anthropic::budget('user:7')->perDay(50);
+    $budget->clear();
+    $budget->enforce();
+    $thread = Anthropic::messages()->thread(['model' => 'claude-opus-5-6', 'max_tokens' => 1024]);
+    $turn = fn (?array $message): CreateResponse => $streamed ? $thread->sendStream($message)->finalMessage() : $thread->send($message);
+
+    // the second request took the last of it, so the reply so far comes back rather than an exception
+    expect($turn(['role' => 'user', 'content' => 'Write a 30,000-word guide to SQL indexes.'])->resumptionToken())->toBe('token-2')
+        ->and($thread->isPaused())->toBeTrue()
+        ->and(fn () => $turn(null))->toThrow(BudgetExceeded::class)
+        ->and($thread->isPaused())->toBeTrue();
+
+    $budget->clear();
+    expect($turn(null)->content[0]->text)->toBe('An index speeds up')
+        ->and($thread->isPaused())->toBeFalse();
+
+    $sent = Http::recorded()->map(fn (array $pair): array => [$pair[0]->data()['thread']['type'], $pair[0]->data()['resumption']['token'] ?? null, count($pair[0]->data()['messages'])])->all();
+    expect($sent)->toBe([['create', null, 1], ['continue', 'token-1', 0], ['continue', 'token-2', 0]]);
+})->with('modes');
+
+test('a tool runner finishes each turn by itself', function () {
+    config(['anthropic.max_resumes' => 5]);
+    answerPaused(false, 'token-1');
+
+    $reply = Anthropic::messages()->toolRunner(['model' => 'claude-opus-5-6', 'max_tokens' => 1024, 'messages' => [['role' => 'user', 'content' => 'Write it.']]])->runUntilDone();
+
+    expect($reply->content[0]->text)->toBe('An index speeds up');
+    Http::assertSentCount(2);
+});

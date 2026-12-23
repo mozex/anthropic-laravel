@@ -15,6 +15,8 @@ use Anthropic\Laravel\Schema\Schema;
 use Anthropic\Laravel\Threads\MessageThread;
 use Anthropic\Responses\Messages\CountTokensResponse;
 use Anthropic\Responses\Messages\CreateResponse;
+use Anthropic\Resumption\AutoResume;
+use Anthropic\Resumption\AutoResumes;
 use Anthropic\Threads\MessageThread as ClientMessageThread;
 use Anthropic\Tools\StreamingToolRunner;
 use Anthropic\Tools\ToolRunner;
@@ -32,7 +34,7 @@ use Throwable;
  *
  * @mixin \Anthropic\Resources\Messages
  */
-class Messages implements MessagesContract
+class Messages implements AutoResumes, MessagesContract
 {
     /**
      * @param  string  $connection  the connection's name, for the events this resource dispatches itself
@@ -148,8 +150,9 @@ class Messages implements MessagesContract
      * `Schema::format()` takes; with a rules array, the reply is checked against every rule by Laravel's validator.
      * A reply that fails gets `$retries` more tries, with the reply and what's wrong with it sent back (a billed call
      * each), unless it also calls a tool. One that never matched the schema (`schema_enforcement_failed`) gets them too, the
-     * same request sent again, as the API's docs say. A paused turn goes on, five times at most, and a refusal, a cut-off
-     * reply and one without JSON throw at once.
+     * same request sent again, as the API's docs say. A paused turn goes on, five times at most, unless the connection
+     * resumes turns by itself (`max_resumes`) and stopped there; a refusal, a cut-off reply and one without JSON throw at
+     * once.
      *
      * @template T of object
      *
@@ -165,9 +168,10 @@ class Messages implements MessagesContract
         $parameters['output_config'] = [...$outputConfig, 'format' => Schema::format($schema)];
 
         $pauses = 0;
+        $paused = null;
 
         while (true) {
-            $response = $this->create($parameters);
+            $response = $this->create($paused === null ? $parameters : MessageThread::goingOn($parameters, $paused));
 
             try {
                 return $this->parsed($response, $schema);
@@ -177,8 +181,10 @@ class Messages implements MessagesContract
                     ['role' => 'assistant', 'content' => $response->toArray()['content']],
                 ];
 
-                if ($e->reason === 'pause_turn' && $pauses++ < 5) {
+                // one that still holds a token reached the connection's own limit, or a budget's
+                if ($e->reason === 'pause_turn' && $pauses++ < 5 && ($response->resumptionToken() === null || $this->autoResume() === null)) {
                     $parameters = MessageThread::withContainerOf([...$parameters, 'messages' => $messages], $response);
+                    $paused = $response;
 
                     continue;
                 }
@@ -195,9 +201,20 @@ class Messages implements MessagesContract
 
                 $retries--;
                 $messages[] = ['role' => 'user', 'content' => "Your reply doesn't match the schema:\n- ".implode("\n- ", $e->errors)."\nAnswer again, fixing these."];
-                $parameters['messages'] = $messages;
+                $parameters = [...MessageThread::withoutToken($parameters), 'messages' => $messages];
+                $paused = null;
             }
         }
+    }
+
+    /**
+     * What finishes the connection's turns by itself (`max_resumes`), for the threads and tool runners over it.
+     *
+     * @internal
+     */
+    public function autoResume(): ?AutoResume
+    {
+        return $this->messages instanceof AutoResumes ? $this->messages->autoResume() : null;
     }
 
     /**
