@@ -230,6 +230,7 @@ test('an error a gateway words itself reaches RequestFailed as the client reads 
     'an error in text' => [['error' => 'invalid gateway key'], 'invalid gateway key'],
     'a URL in the message' => [['message' => 'No route for "https://gw.test/v1/messages?gateway_key=gw-secret".'], 'No route for "https://gw.test/v1/messages".'],
     'a decoded query with a list' => [['message' => 'No route for [https://gw.test/v1/models?lifecycle[]=active&gateway_key=gw-secret] today'], 'No route for [https://gw.test/v1/models] today'],
+    'a query too long to match a character at a time' => [['message' => 'No route for https://gw.test/v1/models?'.str_repeat('ids[]=claude&', 2000).'gateway_key=gw-secret today'], 'No route for https://gw.test/v1/models today'],
     'an error that is a flag' => [['error' => true, 'message' => 'Forbidden by the gateway'], 'Forbidden by the gateway'],
     'an empty message' => [['message' => ''], 'The API answered with a 403.'],
 ]);
