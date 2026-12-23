@@ -10,7 +10,7 @@ This release requires `mozex/anthropic-php` 1.17. Read its [upgrade notes](https
 
 With a rules array, `structured()` asks Claude for every `nullable` field, with `null` for one it has nothing for, where Claude could leave the field out even when your input had its value. So `validated()` can hold a key with `null` that used to be missing: `$data['seats'] ?? 1` reads the same, `array_key_exists('seats', $data)` doesn't. `sometimes|nullable` keeps a field optional. A nullable parameter of a class is asked for too, as the client's notes say.
 
-Three rules changed with it, in a tool's `input_schema` too. A field with `accepted`, `declined` or `present` is required, since Laravel fails data without it, unless it's `sometimes`; so a call that leaves one out is answered with an error. `declined` makes a field no other rule types a boolean that's `false`. `required|array` and `filled|array` ask for one item at least. And a `nullable` field with `in:`, `Rule::in()` or `Rule::enum()`, or a `->nullable()->enum([...])` of the schema builder, works, where the API answered it with a 400.
+Other rules changed with it, in a tool's `input_schema` too. A `sometimes|required` field is optional, as Laravel reads it, where Claude was always asked for it, so `validated()` can miss a key it always had: drop `sometimes` if your code reads the key without checking. A field with `accepted`, `declined` or `present` is required, since Laravel fails data without it, unless it's `sometimes`; so a call that leaves one out is answered with an error. `declined` makes a field no other rule types a boolean that's `false`. `required|array` and `filled|array` ask for one item at least. And a `nullable` field with `in:`, `Rule::in()` or `Rule::enum()`, or a `->nullable()->enum([...])` of the schema builder, works, where the API answered it with a 400.
 
 ### The Files Beta Comes Out Of Your Config
 
@@ -68,7 +68,7 @@ In an app that runs on laravel/ai's key, the clients with keys of their own (`ad
 
 **Likelihood Of Impact: Low**
 
-`toEventStream()`, `toTextStream()`, `toVercelStream()`, `broadcastTo()` and the Livewire trait close a stream that failed, one of your callbacks' exceptions included, so `onEnd()` runs then with what arrived. An exception your `onEnd()` throws there is reported. `toTextStream()` also reports a stream that ends before the message does, which it used to end without a word.
+`toEventStream()`, `toTextStream()`, `toVercelStream()`, `broadcastTo()` and the Livewire trait close a stream that failed, one of your callbacks' exceptions included, so the connection doesn't stay open behind an exception you caught. `toTextStream()` also reports a stream that ends before the message does, which it used to end without a word.
 
 ### ThrottlesAnthropic Releases A Job Whose Stream Went Silent
 
@@ -80,7 +80,7 @@ A stream that sends nothing for twice the request timeout throws a `TimeoutExcep
 
 **Likelihood Of Impact: Low**
 
-The API sends no length with a batch's results, so a download cut off at the end of a line looked complete, and `then()` ran on part of the answers. The poll job now compares what it read with the batch's counts, and fails with a `RuntimeException`, which `catch()` gets, when some are missing. Under `Anthropic::fake()` nothing is compared, so your tests keep working.
+The API sends no length with a batch's results, so a download cut off at the end of a line looked complete, and `then()` ran on part of the answers. The poll job now compares what it read with the batch's counts, and fails with a `RuntimeException`, which `catch()` gets, when some are missing. Under `Anthropic::fake()` nothing is compared, so those tests keep working. A test that answers with `Http::fake()` needs `request_counts` that match its result lines.
 
 ### Events Leave Out More Of What Could Hold A Secret
 
@@ -88,7 +88,7 @@ The API sends no length with a batch's results, so a download cut off at the end
 
 The message of `RequestFailed` and of Laravel's `ConnectionFailed` has the URL without its query and user info, where a gateway key may ride. The `ConnectionException` that `ConnectionFailed` carries no longer has a previous exception or a trace, which held the request as sent, and Laravel's `ResponseReceived` has no `Set-Cookie`. The exception your own code catches is unchanged.
 
-In the events and Telescope, text or a number under `access_token`, `refresh_token`, `client_secret`, `secret_value` or `signing_secret` reads `********`, as `authorization_token` already did, wherever it sits: a tool call's `input` with a field of that name too. A listener that needs such a value takes it from the response your own code gets.
+In the events and Telescope, text or a number under `access_token`, `refresh_token`, `client_secret`, `secret_value` or `signing_secret` reads `********`, as `authorization_token` already did, wherever it sits: a tool call's `input` with a field of that name too. So do the `url` of a user profile's enrollment or action link, a vault's bearer token and a work item's secret. A listener that needs such a value takes it from the response your own code gets.
 
 ### Context Counts Every Iteration's Tokens
 
@@ -113,6 +113,12 @@ With `ANTHROPIC_CONTEXT=true`, `anthropic_input_tokens` and `anthropic_output_to
 **Likelihood Of Impact: Low**
 
 `Anthropic::skills()` returns `Anthropic\Laravel\Resources\Skills`, the client's Skills resource with `createFromDisk()` and `createVersionFromDisk()`, and `Anthropic::userProfiles()` the client's user profiles resource. A connection's `organization()` is the Admin API with that connection's key. A `Connection` subclass that declares one of the three with another signature no longer loads.
+
+### The Manager Gains Drivers For Cloud Platforms
+
+**Likelihood Of Impact: Low**
+
+`foundry`, `aws`, `bedrock-mantle`, `bedrock`, `google-cloud` and `vertex` are drivers of the package now, built by `createFoundryDriver()`, `createAwsDriver()`, `createBedrockMantleDriver()`, `createBedrockDriver()`, `createGoogleCloudDriver()` and `createVertexDriver()`. An `AnthropicManager` subclass that declares one of them needs the signature `(array $config): ClientContract`, and its `$config` no longer holds the top level's credentials, workspace, URL, headers or fallback models. A driver you registered with `Anthropic::extend()` under one of these names still runs in place of the package's, with the whole top level.
 
 ### The Manager Gains mcpTools() And mcpServer()
 
