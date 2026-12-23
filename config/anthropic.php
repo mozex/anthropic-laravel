@@ -106,8 +106,9 @@ return [
     |--------------------------------------------------------------------------
     |
     | The maximum number of seconds to wait while connecting to the API. Leave
-    | it empty to wait as long as the request timeout allows. Streamed requests
-    | go through Guzzle's stream handler, which ignores it.
+    | it empty for Guzzle's own limit: 60 seconds on Guzzle 8, 300 on Guzzle 7.
+    | The request timeout still applies. Streamed requests go through Guzzle's
+    | stream handler, which ignores this setting.
     */
 
     'connect_timeout' => env('ANTHROPIC_CONNECT_TIMEOUT'),

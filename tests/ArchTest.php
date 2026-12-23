@@ -58,6 +58,7 @@ arch('middleware')
         'Laravel\Telescope\IncomingEntry',
         'Laravel\Telescope\Telescope',
         'Psr\Http\Message',
+        'RuntimeException',
         'Anthropic\Laravel\Ledger\Attribution',
         'Anthropic\Laravel\Ledger\Tokens',
         'Anthropic\Laravel\Budgets\Budget',

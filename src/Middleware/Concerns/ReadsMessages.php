@@ -9,6 +9,8 @@ use Http\Discovery\Psr17Factory;
 use Psr\Http\Message\MessageInterface;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\StreamInterface;
+use RuntimeException;
 
 /**
  * What the middleware that record a request share, so no credential leaves them: not in a header, the URL or the body.
@@ -151,6 +153,24 @@ trait ReadsMessages
         $stream->rewind();
 
         return is_array($decoded) ? $decoded : null;
+    }
+
+    /**
+     * What arrived of a body, to its end or to where it was cut off or went silent: Guzzle 8 throws there, and Guzzle 7
+     * ends the body.
+     */
+    private static function received(StreamInterface $body): string
+    {
+        $received = '';
+
+        try {
+            while (! $body->eof() && ($bytes = $body->read(8192)) !== '') {
+                $received .= $bytes;
+            }
+        } catch (RuntimeException) {
+        }
+
+        return $received;
     }
 
     /**

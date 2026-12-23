@@ -132,7 +132,7 @@ class DispatchesEvents
 
         // An error answer is buffered, so its body can be read here and by the client after.
         if ($status >= 400 && ! $response->getBody()->isSeekable()) {
-            $response = $response->withBody((new Psr17Factory)->createStream((string) $response->getBody()));
+            $response = $response->withBody((new Psr17Factory)->createStream(self::received($response->getBody())));
         }
 
         $body = self::isStreamed($response) ? null : self::json($response);

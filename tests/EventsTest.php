@@ -15,6 +15,10 @@ use Anthropic\Laravel\Facades\Anthropic;
 use Anthropic\Responses\Files\FileResponse;
 use Anthropic\Responses\Messages\CreateResponse;
 use Anthropic\Responses\Models\ListResponse as ModelsListResponse;
+use GuzzleHttp\Promise\Create;
+use GuzzleHttp\Promise\PromiseInterface;
+use GuzzleHttp\Psr7\FnStream;
+use GuzzleHttp\Psr7\Response;
 use GuzzleHttp\Psr7\Utils;
 use Illuminate\Http\Client\Events\ConnectionFailed as LaravelConnectionFailed;
 use Illuminate\Http\Client\Events\RequestSending as LaravelRequestSending;
@@ -286,6 +290,33 @@ test('a retried request dispatches its events once per attempt', function () {
 
     expect(array_map(fn (object $event): string => class_basename($event), $recorded->getArrayCopy()))
         ->toBe(['RequestSending', 'ResponseReceived', 'RequestFailed', 'RequestSending', 'ResponseReceived']);
+});
+
+test('a stream\'s error answer that is cut off is still the API\'s error, with its events and its retry', function () {
+    // composed: the overloaded error, then what Guzzle 8's body does where an answer is shorter than it said
+    $pieces = [json_encode(['type' => 'error', 'error' => ['type' => 'overloaded_error', 'message' => 'Overloaded']])];
+    $cutOff = FnStream::decorate(Utils::streamFor(''), [
+        'isSeekable' => fn (): bool => false,
+        'eof' => fn (): bool => false,
+        'read' => function () use (&$pieces): string {
+            return array_shift($pieces) ?? throw new RuntimeException('Response body ended before the declared Content-Length was reached');
+        },
+    ]);
+    $answers = [new Response(529, ['Content-Type' => 'application/json', 'retry-after-ms' => '1'], $cutOff), new Response(200, ['Content-Type' => 'text/event-stream'], 'data: {"type":"message_stop"}')];
+    config([
+        'anthropic.max_retries' => 1,
+        'anthropic.http.laravel_client' => false,
+        'anthropic.http.middleware' => [fn (): Closure => function () use (&$answers): PromiseInterface {
+            return Create::promiseFor(array_shift($answers));
+        }],
+    ]);
+    $recorded = eventsRecorded([RequestSending::class, ResponseReceived::class, RequestFailed::class]);
+
+    Anthropic::messages()->createStreamed(eventsRequest());
+
+    expect(array_map(fn (object $event): string => class_basename($event), $recorded->getArrayCopy()))
+        ->toBe(['RequestSending', 'ResponseReceived', 'RequestFailed', 'RequestSending', 'ResponseReceived'])
+        ->and($recorded[2]->message)->toBe('Overloaded');
 });
 
 test('each fallback attempt is an event of its own', function () {
