@@ -2,6 +2,22 @@
 
 All notable changes to `anthropic-laravel` will be documented in this file.
 
+## 1.19.0 - 2026-12-23
+
+### What's Changed
+
+* Requires `mozex/anthropic-php` 1.19, with Claude Managed Agents.
+* `Anthropic::agents()`, `environments()` and `sessions()` work on every connection and in the fake.
+* A queued job can follow a session with `Anthropic::sessions()->events()->follow()`. The docs show one that broadcasts the text as it's written.
+* `RunSessionTools` is a job that answers a session's tool calls from the queue without holding a worker. It fires `SessionCallWaiting` when a call needs a person's decision, and `SessionToolsEnded` at the end.
+* `Anthropic::sessions()->events()->toolRunner()` takes tools by class name.
+
+Update both packages together: `composer update mozex/anthropic-php mozex/anthropic-laravel`.
+
+A config file you published earlier needs a new key only to choose the cache store that remembers which calls ran: `'session_tools' => ['store' => env('ANTHROPIC_SESSION_TOOLS_STORE')]`.
+
+**Full Changelog**: https://github.com/mozex/anthropic-laravel/compare/1.18.0...1.19.0
+
 ## 1.18.0 - 2026-12-23
 
 ### What's Changed
@@ -265,6 +281,7 @@ foreach ($response->usage->iterations ?? [] as $iteration) {
 
 
 
+
 ```
 #### Improved
 
@@ -313,6 +330,7 @@ $response = Anthropic::messages()->create([
         ],
     ]],
 ]);
+
 
 
 
