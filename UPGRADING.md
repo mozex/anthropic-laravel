@@ -1,5 +1,15 @@
 # Upgrading
 
+## To 1.19.0
+
+This release requires `mozex/anthropic-php` 1.19. Read its [upgrade notes](https://github.com/mozex/anthropic-php/blob/main/UPGRADING.md#to-1190) as well.
+
+### Connections Gain agents(), environments() And sessions()
+
+**Likelihood Of Impact: Very Low**
+
+`Anthropic::agents()`, `Anthropic::environments()` and `Anthropic::sessions()` return the client's resources for Claude Managed Agents. A `Connection` subclass that declares one of the three with another signature no longer loads.
+
 ## To 1.18.0
 
 This release requires `mozex/anthropic-php` 1.18. Read its [upgrade notes](https://github.com/mozex/anthropic-php/blob/main/UPGRADING.md#to-1180) as well.

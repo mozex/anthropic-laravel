@@ -6,9 +6,12 @@ namespace Anthropic\Laravel;
 
 use Anthropic\Client;
 use Anthropic\Contracts\ClientContract;
+use Anthropic\Contracts\Resources\AgentsContract;
 use Anthropic\Contracts\Resources\BatchesContract;
 use Anthropic\Contracts\Resources\CompletionsContract;
+use Anthropic\Contracts\Resources\EnvironmentsContract;
 use Anthropic\Contracts\Resources\OrganizationContract;
+use Anthropic\Contracts\Resources\SessionsContract;
 use Anthropic\Contracts\Resources\UserProfilesContract;
 use Anthropic\Laravel\Batches\PendingBatch;
 use Anthropic\Laravel\Resources\Files;
@@ -123,6 +126,21 @@ class Connection implements ClientContract
     public function userProfiles(): UserProfilesContract
     {
         return $this->client->userProfiles();
+    }
+
+    public function agents(): AgentsContract
+    {
+        return $this->client->agents();
+    }
+
+    public function environments(): EnvironmentsContract
+    {
+        return $this->client->environments();
+    }
+
+    public function sessions(): SessionsContract
+    {
+        return $this->client->sessions();
     }
 
     public function organization(): OrganizationContract

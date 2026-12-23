@@ -3,7 +3,7 @@ title: Webhooks
 weight: 10
 ---
 
-Anthropic can post events to your app instead of you polling: a Managed Agents session going idle, an agent or a vault changing, an encryption key or a storage bucket of yours failing (`external_key.*`, `external_storage.*`), or an enforcement action opening on one of your [user profiles](./user-profiles.md) (those last events aren't sent yet). The package gives you the route, verifies every delivery's signature, and hands you each event as a Laravel event. Webhooks are in beta.
+Anthropic can post events to your app instead of you polling: a [Managed Agents](./managed-agents.md) session going idle, an agent or a vault changing, an encryption key or a storage bucket of yours failing (`external_key.*`, `external_storage.*`), or an enforcement action opening on one of your [user profiles](./user-profiles.md) (those last events aren't sent yet). The package gives you the route, verifies every delivery's signature, and hands you each event as a Laravel event. Webhooks are in beta.
 
 ## Receiving deliveries
 

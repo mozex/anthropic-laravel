@@ -596,6 +596,25 @@ Use one in Messages with `'container' => ['skills' => [['type' => 'custom', 'ski
 
 For a platform serving its own customers: one profile per customer (`Anthropic::userProfiles()->create([...])`, not idempotent; `access_type` `passthrough` for a resold company), its `uprof_` ID stored on the user, and every request for them sent through `Anthropic::withOptions(['user_profile_id' => $id])` (the `anthropic-user-profile-id` header, the body's `user_profile_id` on the Bedrock drivers; batches and token counting too; a null ID throws, so create the profile first). A customer who linked their Claude organization pays with `'billing_policy' => ['type' => 'billing_policy', 'bill_to' => 'user_profile']` and the `user-profiles-billing-2026-10-01` beta; a 402 or 403 with an error code says when they can't. `retrieve()` gives `enforcementStatus` (`unrestricted|pending|restricted|banned`) and `enforcementActions`; `iterate(['enforcement_status' => ['restricted', 'banned']])` walks short filtered pages. `update()` merges `metadata`; `createActionUrl($id, ['action' => ['type' => 'enroll_end_user']])` (`createEnrollmentUrl($id)` on Claude Platform on AWS, where the enforcement fields can read `unrestricted` while a ban is open).
 
+## Managed Agents
+
+Anthropic runs the loop and a sandbox, for tasks too long for a worker. Beta header sent for you; the Claude API, `aws` and `google-cloud` drivers only.
+
+```php
+$environment = Anthropic::environments()->create(['name' => 'reports', 'config' => ['type' => 'cloud', 'networking' => ['type' => 'limited', 'allowed_hosts' => []]]]);
+$agent = Anthropic::agents()->create(['name' => 'Report writer', 'model' => 'claude-opus-5-6', 'system' => $prompt, 'tools' => [['type' => 'agent_toolset_20260401']]]);
+
+$session = Anthropic::sessions()->create([
+    'agent' => $agentId,               // or ['type' => 'agent', 'id' => ..., 'version' => 1]
+    'environment_id' => $environmentId,
+    'budget' => ['type' => 'limit', 'max_list_cost' => ['amount' => '200', 'currency' => 'USD']], // whole cents as text; only at create
+    'resources' => [['type' => 'file', 'file_id' => $fileId, 'mount_path' => '/sales.csv']],       // at /mnt/session/uploads/sales.csv
+    'initial_events' => [['type' => 'user.message', 'content' => [['type' => 'text', 'text' => $task]]]],
+]);
+```
+
+Create the agent and the environment once (a command, their IDs in config), a session per task, its ID on a model. `update()` on an agent makes a new version; `null` clears a field; `tools`, `mcp_servers` and `skills` are replaced whole, so read, change and send back `$agent->tools` with each custom tool's `permission_policy`. A custom tool here is `['type' => 'custom', 'name', 'description', 'input_schema', 'permission_policy']`: `strict`, `cache_control` and `$ref` are refused. `status` is `idle|running|rescheduling|terminated`; `idle` can also mean at budget or waiting for an answer. Take the end from the `session.status_idled` webhook (`$event->data->sessionId`), then list outputs written to `/mnt/session/outputs/` with `Anthropic::files()->list(['scope_id' => $sessionId, 'betas' => ['managed-agents-2026-04-01']])`. `$session->usage->listCost->amount` is the cost in cents. A `running` session can't be archived or deleted; agents are archived, never deleted. The fake records `Anthropic\Resources\Agents`, `AgentVersions`, `Environments`, `Sessions` and `SessionResources`.
+
 ## Webhooks
 
 `ANTHROPIC_WEBHOOK_SIGNING_KEY=whsec_...` (the endpoint's secret from the Console), then `Route::anthropicWebhooks();` (POST `anthropic/webhooks`, no CSRF, named `anthropic.webhooks`) verifies each delivery (400 when forged or older than five minutes, the reason logged as a warning once a minute; a missing key throws; a signed one that isn't an event is reported and gets a 204) and dispatches `Anthropic\Laravel\Events\WebhookReceived` with `->event` (`id`, `createdAt`, `data->type`, `data->id` (the resource's), `data->enforcementActionId`, ...). Events carry IDs only: queue the listener and fetch the resource (`Anthropic::userProfiles()->retrieve($event->data->id)`); a retry repeats `$event->id`, so a listener that must act once stores a cache key with its own class name and that ID after the work, never before it. `anthropic.webhook` middleware for a route of your own (the event in `$request->attributes->get(WebhookEvent::class)`). Tests: `uses(InteractsWithAnthropicWebhooks::class)` and `$this->postAnthropicWebhook([...])`. Several endpoints: comma-separate their secrets in the key (no spaces). Verifying elsewhere: put the `anthropic.webhook` middleware on the route, never `\Anthropic::webhook()` (it reads the process environment, which a cached config never loads, and takes one secret) and not the facade (it has no `webhook()`).
