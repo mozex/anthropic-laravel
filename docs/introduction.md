@@ -121,6 +121,7 @@ See [Testing](./reference/testing.md) for the full set of fake patterns and asse
 - [Messages](./usage/messages.md): Send messages and read responses
 - [Streaming](./usage/streaming.md): Stream responses token by token, straight to the browser
 - [Message Threads](./usage/threads.md): Conversations the API keeps, so each turn sends only its new messages
+- [Resumable Messages](./usage/resumption.md): Long answers that go on where they stopped, with one `.env` line
 - [Stored Conversations](./usage/conversations.md): Conversations kept in your database, every block replayed as it came
 - [Tool Use](./usage/tool-use.md): Give Claude custom functions to call, defined from tool classes and closures or listed by an MCP server
 - [Structured Output](./usage/structured-output.md): JSON answers that match a class, a JsonSchema type or your validation rules

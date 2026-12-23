@@ -179,6 +179,8 @@ The token travels in the request body. The package's events and Telescope entrie
 
 The calls come back as `mcp_tool_use` blocks (with `server_name`) and `mcp_tool_result` blocks (with `is_error`). Your code doesn't run them; they record what happened on the server. Under the newer `mcp-client-2026-09-15` header a response can also start with an `mcp_tool_listing` block, so don't assume `content[0]` is text.
 
+For the images a tool returns, send `McpServer::BETA_WITH_IMAGES` in place of `McpServer::BETA`, on every later request of that conversation too. An `mcp_tool_result` block's `content` then holds base64 `image` blocks, for `Storage::put($path, base64_decode($item['source']['data']))`.
+
 The advisor tool (`advisor_20260301`, beta) works the same way: it lets the model you call consult a stronger one, and its `advisor_tool_result` blocks go back to the API unchanged on later turns.
 
 ## Usage tracking

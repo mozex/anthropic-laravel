@@ -42,6 +42,32 @@ foreach ($response->content as $block) {
 
 On Claude 5 models, Opus 4.8 and Opus 4.7, `display` defaults to `omitted`: the `thinking` blocks come back with an empty `thinking` and only their `signature`. Set `'display' => 'summarized'` when you want to show the reasoning.
 
+## A status line while Claude thinks
+
+Thinking titles (beta) stream one short line at a time in place of the summary, such as "Outlining the bulk copy step." In the queued job that streams the answer, broadcast each one as it comes:
+
+```php
+use Anthropic\Laravel\Facades\Anthropic;
+use Illuminate\Broadcasting\PrivateChannel;
+use Illuminate\Support\Facades\Broadcast;
+
+$channel = new PrivateChannel("chat.{$this->conversation->id}");
+
+$message = Anthropic::messages()->createStreamed([
+    'model' => 'claude-opus-5-6',
+    'max_tokens' => 16000,
+    'betas' => ['thinking-display-titles-2026-12-01'],
+    'thinking' => ['type' => 'adaptive', 'display' => 'titles'],
+    'messages' => $messages,
+])->onThinking(function (string $title) use ($channel): void {
+    if (trim($title) !== '') {
+        Broadcast::on($channel)->as('claude.status')->with(['title' => trim($title)])->sendNow();
+    }
+})->broadcastTo($channel);
+```
+
+In the browser, listen for `.claude.status` beside the other events, show the latest title, and clear it at the first `.claude.delta`. A reply can have no title at all, so start with an indicator of your own. In a Livewire component, `$this->stream(to: 'status', content: $title, replace: true)` in the same callback does it. Titles need a stream.
+
 ## Effort levels
 
 Control how much Claude thinks with `output_config.effort`:

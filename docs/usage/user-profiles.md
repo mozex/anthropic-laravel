@@ -56,6 +56,38 @@ $response = Anthropic::withOptions(['user_profile_id' => $request->user()->anthr
 
 It works the same way on token counting and on batches, where it covers every request in the batch. The ID can't be null: a user who signed up before you added profiles, or whose queued listener hasn't run yet, needs a profile before this call, or the option left out.
 
+## Billing the customer
+
+With [linked billing](https://platform.claude.com/docs/en/manage-claude/oauth-apps/linked-billing) (beta), a customer who linked their own Claude organization to your OAuth app pays for the requests you mark. Fall back to paying yourself when they can't be billed:
+
+```php
+use Anthropic\Exceptions\ErrorException;
+
+$ask = fn (string $payer) => Anthropic::connection('linked')
+    ->withOptions(['user_profile_id' => $customer->anthropic_profile_id])
+    ->messages()
+    ->create([
+        'model' => 'claude-opus-5-6',
+        'max_tokens' => 1024,
+        'messages' => $messages,
+        'billing_policy' => ['type' => 'billing_policy', 'bill_to' => $payer],
+        'betas' => ['user-profiles-billing-2026-10-01'],
+    ]);
+
+try {
+    $response = $ask('user_profile');
+} catch (ErrorException $e) {
+    if (! in_array($e->getErrorCode(), ['linked_organization_spend_limit_reached', 'linked_organization_billing_unavailable'], true)) {
+        throw $e;
+    }
+
+    $customer->notify(new ClaudeCreditRanOut);
+    $response = $ask('self');
+}
+```
+
+The `linked` connection signs in as your app's operator service account, with a [`federation` block](../reference/credentials.md) for example, since an ordinary API key is refused. The API never bills you when the customer can't be billed. Batches can't bill a customer.
+
 ## Reacting to restrictions
 
 `retrieve()` reports what Anthropic has open on the customer. A scheduled command can pull the restricted ones and flag them in your app; a filtered page can be short and still have a next one, so walk it with `iterate()`:

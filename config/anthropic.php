@@ -128,6 +128,20 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Automatic Resuming
+    |--------------------------------------------------------------------------
+    |
+    | The most times one Messages turn that stopped early (at max_tokens, at
+    | the server timeout or with pause_turn) is resumed where it stopped, so
+    | the call gives one whole reply. The API bills each resuming request,
+    | and an enforced token budget that's used up stops them. 0 turns it off.
+    | It can't be combined with fallback_models.
+    */
+
+    'max_resumes' => env('ANTHROPIC_MAX_RESUMES', 0),
+
+    /*
+    |--------------------------------------------------------------------------
     | Client Middleware
     |--------------------------------------------------------------------------
     |

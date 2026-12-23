@@ -122,6 +122,8 @@ arch('the client builder')
         'Anthropic\Laravel',
         'Anthropic\Middleware\RefusalFallbackMiddleware',
         'Anthropic\Platforms\Platform',
+        // what the enforced budgets judge before a turn is resumed
+        'Anthropic\Resumption\PausedTurn',
         'Anthropic\Credentials\Credentials',
         'Anthropic\Credentials\WorkloadIdentity',
         'Psr\Http\Client\ClientInterface',

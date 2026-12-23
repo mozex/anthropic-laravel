@@ -388,6 +388,11 @@ class StreamResponse extends MessagesStreamResponse
             unset($open[$index]);
 
             if ($kind === 'tool-input') {
+                // a call cut before its input was whole never runs
+                if ($event->incomplete === true) {
+                    return;
+                }
+
                 yield ['type' => 'tool-input-available', 'toolCallId' => $id, 'toolName' => $name, 'input' => ($this->currentMessage()?->content[$index] ?? null)?->toArray()['input'] ?? new ArrayObject];
             } elseif ($started) {
                 yield ['type' => "{$kind}-end", 'id' => $id];

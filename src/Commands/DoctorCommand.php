@@ -221,7 +221,8 @@ class DoctorCommand extends Command
 
     /**
      * The queues' `retry_after` and Horizon's `timeout` against the longest a non-streamed call can take: every
-     * attempt and every fallback hop gets the whole request timeout, and the client backs off between attempts. A job
+     * attempt, every fallback hop and every resuming request gets the whole request timeout, and the client backs off
+     * between attempts. A job
      * that outlives `retry_after` goes to a second worker and the call is paid for twice. A streamed call's timeout is
      * the longest gap between chunks instead, so only the job's own `$timeout` bounds it.
      *
@@ -239,10 +240,11 @@ class DoctorCommand extends Command
 
         $retries = is_numeric($config['max_retries'] ?? null) ? max(0, (int) $config['max_retries']) : 0;
         $models = 1 + count(ClientBuilder::fallbackModels($config));
+        $turns = 1 + ClientBuilder::maxResumes($config);
         // The client's backoff, without the API's own retry-after, which has no cap: 0.5, 1, 2 and 4 seconds, then 8 each.
         $backoff = $retries <= 4 ? 0.5 * (2 ** $retries - 1) : 7.5 + 8 * ($retries - 4);
-        $longest = $timeout * ($retries + 1) * $models + $backoff * $models;
-        $parts = array_filter([$retries > 0 ? ($retries + 1).' attempts' : null, $models > 1 ? "{$models} models" : null]);
+        $longest = ($timeout * ($retries + 1) + $backoff) * $models * $turns;
+        $parts = array_filter([$retries > 0 ? ($retries + 1).' attempts' : null, $models > 1 ? "{$models} models" : null, $turns > 1 ? "{$turns} requests" : null]);
         $detail = $this->seconds($longest);
 
         if ($parts !== []) {

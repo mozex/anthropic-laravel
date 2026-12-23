@@ -3,7 +3,7 @@ title: Completions
 weight: 10
 ---
 
-> **Deprecated.** The API now rejects Text Completions requests on current models with a 400 saying the endpoint has been deprecated. Use the [Messages API](./messages.md) instead.
+> **Deprecated.** The API now answers Text Completions requests with a 404, whichever model they name. Use the [Messages API](./messages.md) instead.
 
 `Anthropic::completions()` stays for code that still references it. The resource behind it is marked `@deprecated`, so PHPStan's deprecation rules flag the `create()` and `createStreamed()` calls chained on it, through the facade too. The facade's own `completions()` can't carry the deprecation in its `@method` docblock, so an IDE may not strike it through; search your code for `Anthropic::completions(` when you move off it.
 

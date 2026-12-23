@@ -8,6 +8,7 @@ use Anthropic\Client;
 use Anthropic\Credentials\Credentials;
 use Anthropic\Credentials\WorkloadIdentity;
 use Anthropic\Factory;
+use Anthropic\Laravel\Budgets\Budget;
 use Anthropic\Laravel\Exceptions\ApiKeyIsMissing;
 use Anthropic\Laravel\Ledger\RecordsStreamUsage;
 use Anthropic\Laravel\Middleware\AddsToContext;
@@ -16,6 +17,7 @@ use Anthropic\Laravel\Middleware\RecordsInTelescope;
 use Anthropic\Laravel\Support\CachedTokens;
 use Anthropic\Middleware\RefusalFallbackMiddleware;
 use Anthropic\Platforms\Platform;
+use Anthropic\Resumption\PausedTurn;
 use GuzzleHttp\Client as GuzzleClient;
 use GuzzleHttp\HandlerStack;
 use Illuminate\Contracts\Cache\Factory as CacheFactory;
@@ -72,6 +74,10 @@ class ClientBuilder
             throw ApiKeyIsMissing::create();
         }
 
+        if (self::maxResumes($config) > 0 && self::fallbackModels($config) !== []) {
+            throw new InvalidArgumentException("The Anthropic [{$connection}] connection has both max_resumes and fallback_models, which can't be combined: turn one off (a connection of its own can set max_resumes to 0 or fallback_models to []), or send the `fallbacks` parameter for refusals.");
+        }
+
         $factory = (new Factory)->withConfig([
             'api_key' => $apiKey,
             'auth_token' => $authToken,
@@ -83,11 +89,17 @@ class ClientBuilder
             'base_url' => $baseUri === null ? ($config['base_url'] ?? null) : null,
             'betas' => self::betas($config['beta'] ?? []),
             'max_retries' => $config['max_retries'] ?? null,
+            'max_resumes' => $config['max_resumes'] ?? null,
             'middleware' => self::middleware($app, $config, $connection),
             'http_client' => self::httpClient($app, $config),
             // Applied last, so a header set here wins over the ones the keys above produce.
             'headers' => $config['headers'] ?? [],
         ])->withStreamCompletionHandler(self::streamUsage($app, $config, $connection)(...));
+
+        // the config's limit again (validated above), with the enforced budgets' say before each resume
+        if (($resumes = self::maxResumes($config)) > 0) {
+            $factory = $factory->withAutoResume($resumes, static fn (PausedTurn $turn): bool => Budget::allowAnother($turn));
+        }
 
         if ($platform !== null) {
             $factory = $factory->withPlatform($platform);
@@ -133,6 +145,18 @@ class ClientBuilder
     public static function requestTimeout(#[SensitiveParameter] array $config): float
     {
         return is_numeric($config['request_timeout'] ?? null) ? (float) $config['request_timeout'] : 30.0;
+    }
+
+    /**
+     * The `max_resumes` limit, 0 for none; a value that isn't a whole number is the client's to refuse.
+     *
+     * @param  array<array-key, mixed>  $config
+     */
+    public static function maxResumes(#[SensitiveParameter] array $config): int
+    {
+        $resumes = $config['max_resumes'] ?? null;
+
+        return is_int($resumes) || (is_string($resumes) && ctype_digit(trim($resumes))) ? max(0, (int) $resumes) : 0;
     }
 
     /**

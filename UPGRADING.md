@@ -1,5 +1,21 @@
 # Upgrading
 
+## To 1.18.0
+
+This release requires `mozex/anthropic-php` 1.18. Read its [upgrade notes](https://github.com/mozex/anthropic-php/blob/main/UPGRADING.md#to-1180) as well.
+
+### A New Config Key
+
+**Likelihood Of Impact: Low**
+
+`max_resumes` (`ANTHROPIC_MAX_RESUMES`) finishes a Messages turn that stopped early, and is off by default. To use it with a `config/anthropic.php` you published earlier, add `'max_resumes' => env('ANTHROPIC_MAX_RESUMES', 0)` to it. A connection can't have both it and `fallback_models`.
+
+### A Cut Tool Call In toVercelStream()
+
+**Likelihood Of Impact: Very Low**
+
+With Resumable Messages enabled, a tool call that was cut before its input was whole no longer sends a `tool-input-available` part, so a client-side tool can't run on half an input.
+
 ## To 1.17.0
 
 This release requires `mozex/anthropic-php` 1.17. Read its [upgrade notes](https://github.com/mozex/anthropic-php/blob/main/UPGRADING.md#to-1170) as well.

@@ -8,6 +8,7 @@ use Anthropic\Laravel\Events\UsageRecorded;
 use Anthropic\Laravel\Exceptions\BudgetExceeded;
 use Anthropic\Laravel\Ledger\Attribution;
 use Anthropic\Responses\Messages\CreateResponseUsage;
+use Anthropic\Resumption\PausedTurn;
 use Closure;
 use Illuminate\Support\Facades\RateLimiter;
 use InvalidArgumentException;
@@ -212,6 +213,24 @@ class Budget
         if ($refused !== null) {
             throw $refused;
         }
+    }
+
+    /**
+     * Whether the enforced budgets have room for the request that resumes a paused turn: what it has used so far is paid
+     * for, so the turn is given back as it is rather than lost to `BudgetExceeded`. A stream is charged when it ends, so
+     * its usage counts here.
+     *
+     * @internal
+     */
+    public static function allowAnother(PausedTurn $turn): bool
+    {
+        foreach (self::all() as $budget) {
+            if ($budget->exceeded() || ($turn->streamed && $budget->remaining() <= $budget->tokensOf($turn->message->usage))) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**

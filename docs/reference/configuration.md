@@ -28,6 +28,7 @@ return [
     'request_timeout' => env('ANTHROPIC_REQUEST_TIMEOUT', 30),
     'connect_timeout' => env('ANTHROPIC_CONNECT_TIMEOUT'),
     'max_retries' => env('ANTHROPIC_MAX_RETRIES', 0),
+    'max_resumes' => env('ANTHROPIC_MAX_RESUMES', 0),
     'middleware' => [],
     'fallback_models' => array_values(array_filter(array_map(
         'trim',
@@ -125,6 +126,14 @@ ANTHROPIC_MAX_RETRIES=2
 With retries on, the client sends a request again after a connection failure or a timeout, or a 408, 409, 429 or 5xx response (the 529 overload included), waiting as long as the API asks or backing off from half a second. Two is what the official SDKs use.
 
 One call can then take up to `max_retries + 1` times `ANTHROPIC_REQUEST_TIMEOUT`, plus the waits between attempts, which last as long as the API's `retry-after` says. Size a queued job's `$timeout`, and the queue connection's `retry_after`, for that, or the worker hands the job to another process while the first is still waiting. A job that releases itself on a rate limit (see [Error Handling](./error-handling.md#retrying-failed-jobs)) does its own waiting, so it turns the client's retries off for its call with `Anthropic::withOptions(['max_retries' => 0])`. That works for a web request that can't wait, too.
+
+## Automatic resuming
+
+```env
+ANTHROPIC_MAX_RESUMES=3
+```
+
+A Messages turn that stops at `max_tokens`, at the API's time limit or with `pause_turn` is carried on by up to that many more requests, and the call gives one reply. Each request is billed. [Resumable Messages](../usage/resumption.md) covers budgets, timeouts and replies that still come back unfinished.
 
 ## Guzzle middleware
 
@@ -343,7 +352,7 @@ A few things to know before you set it:
 
 ## Upgrading an older config file
 
-A `config/anthropic.php` published by an earlier release lacks the newer keys (`auth_token`, `workspace_id`, `profile`, `federation`, `token_store`, `admin_key`, `connect_timeout`, `max_retries`, `middleware`, `fallback_models`, `http` and its `telescope` and `nightwatch` switches, `context`, `ledger`, `conversations`, `webhooks`, `headers`, `connections`, `api_version`, `base_url`), and the package doesn't merge its defaults into your file, so their variables do nothing until you add the keys. Copy them from the config block above, or run `php artisan anthropic:install` again: it names the keys your published file is missing and adds the `.env` lines you don't have yet.
+A `config/anthropic.php` published by an earlier release lacks the newer keys (`auth_token`, `workspace_id`, `profile`, `federation`, `token_store`, `admin_key`, `connect_timeout`, `max_retries`, `max_resumes`, `middleware`, `fallback_models`, `http` and its `telescope` and `nightwatch` switches, `context`, `ledger`, `conversations`, `webhooks`, `headers`, `connections`, `api_version`, `base_url`), and the package doesn't merge its defaults into your file, so their variables do nothing until you add the keys. Copy them from the config block above, or run `php artisan anthropic:install` again: it names the keys your published file is missing and adds the `.env` lines you don't have yet.
 
 ## Beta features
 
