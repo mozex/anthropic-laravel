@@ -6,6 +6,7 @@ use Anthropic\Exceptions\OverloadedException;
 use Anthropic\Laravel\Events\UsageRecorded;
 use Anthropic\Laravel\Facades\Anthropic;
 use Anthropic\Laravel\Livewire\InteractsWithClaudeStreams;
+use Anthropic\Resources\Messages;
 use Anthropic\Responses\Messages\CreateResponse;
 use Anthropic\Responses\Messages\CreateStreamedResponse;
 use Anthropic\Responses\Messages\StreamResponse;
@@ -154,6 +155,29 @@ test('the Livewire trait streams each delta into its target on Livewire 3 and 4,
 
     expect($livewire->streamed)->toBe([['answer', 'Okay', true], ['answer', 'Okay,', true]]);
 })->with([LivewireThreeComponent::class, LivewireFourComponent::class]);
+
+test('a stream that fails in the Livewire trait or a broadcast ends there, so the thread it was a turn of is free', function (Closure $read) {
+    $fake = Anthropic::fake([deltasStream(['Okay', ',']), CreateResponse::fake()]);
+    $thread = Anthropic::messages()->thread(['model' => 'claude-sonnet-5-6', 'max_tokens' => 1024]);
+    // held, as an exception's trace can hold it
+    $stream = $thread->sendStream(['role' => 'user', 'content' => 'Hello'])
+        ->onText(fn () => throw new RuntimeException('the cache is down'))
+        ->onEnd(fn () => throw new LogicException('the database is down'));
+
+    Event::fake([AnonymousEvent::class]);
+    Exceptions::fake();
+
+    expect(fn () => $read($stream))->toThrow(RuntimeException::class, 'the cache is down');
+
+    $thread->send(['role' => 'user', 'content' => 'And again']);
+
+    expect($fake->sent(Messages::class))->toHaveCount(2);
+
+    Exceptions::assertReported(LogicException::class);
+})->with([
+    'the Livewire trait' => [fn (StreamResponse $stream) => (new LivewireFourComponent)->ask($stream)],
+    'broadcastTo()' => [fn (StreamResponse $stream) => $stream->broadcastTo('chat.7')],
+]);
 
 test('a refused stream falls back through the configured models, and its usage is recorded once for both', function () {
     Event::fake([UsageRecorded::class]);

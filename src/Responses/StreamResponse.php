@@ -47,6 +47,21 @@ class StreamResponse extends MessagesStreamResponse
     private int $lastSent = 0;
 
     /**
+     * Whether your code closed the stream, which cuts nothing off.
+     */
+    private bool $left = false;
+
+    /**
+     * {@inheritDoc}
+     */
+    public function close(): void
+    {
+        $this->left = true;
+
+        parent::close();
+    }
+
+    /**
      * The text as server-sent events, each delta an `update` event with every line on its own `data:` line, so its
      * newlines arrive intact. A failure, or a stream that ends before the message does, is reported and goes out as an
      * `error` event, and the stream ends with an `update` of `$endStreamWith` (unless it's empty), so `useEventStream`
@@ -71,16 +86,14 @@ class StreamResponse extends MessagesStreamResponse
                     }
                 }
 
-                if (! $this->completed()) {
+                if ($this->wasCutOff()) {
                     report(new RuntimeException(self::CUT_OFF));
                     $this->send(self::event('error', json_encode(['type' => 'error', 'message' => self::CUT_OFF], self::JSON)));
                 }
             } catch (Throwable $e) {
                 report($e);
+                $this->finish();
                 $this->send(self::event('error', json_encode(self::error($e), self::JSON)));
-            } finally {
-                // nobody reads on: a stream left half read ends here, and frees the thread or conversation it's a turn of
-                $this->close();
             }
 
             if ($endStreamWith !== '') {
@@ -105,13 +118,12 @@ class StreamResponse extends MessagesStreamResponse
                     $this->send($delta);
                 }
 
-                if (! $this->completed()) {
+                if ($this->wasCutOff()) {
                     report(new RuntimeException(self::CUT_OFF));
                 }
             } catch (Throwable $e) {
                 report($e);
-            } finally {
-                $this->close();
+                $this->finish();
             }
         }, 200, ['Content-Type' => 'text/plain; charset=utf-8', 'Cache-Control' => 'no-cache', 'X-Accel-Buffering' => 'no']);
     }
@@ -142,15 +154,14 @@ class StreamResponse extends MessagesStreamResponse
                     }
                 }
 
-                if (! $this->completed()) {
+                if ($this->wasCutOff()) {
                     report(new RuntimeException(self::CUT_OFF));
                     $this->send(self::part(['type' => 'error', 'errorText' => self::CUT_OFF]));
                 }
             } catch (Throwable $e) {
                 report($e);
+                $this->finish();
                 $this->send(self::part(['type' => 'error', 'errorText' => self::error($e)['message']]));
-            } finally {
-                $this->close();
             }
 
             $this->send("data: [DONE]\n\n");
@@ -237,7 +248,7 @@ class StreamResponse extends MessagesStreamResponse
         } catch (Throwable $e) {
             $flush();
             $send('claude.error', self::error($e), true);
-            $this->close();
+            $this->finish();
 
             throw $e;
         }
@@ -252,6 +263,24 @@ class StreamResponse extends MessagesStreamResponse
         $send('claude.done', ['id' => $message->id, 'stop_reason' => $message->stop_reason], true);
 
         return $message;
+    }
+
+    /**
+     * Ends a stream that failed, which nobody reads on: an exception's trace can keep it, and with it the thread or stored
+     * conversation it's a turn of. An exception from an `onEnd()` callback is reported, since the failure comes first.
+     */
+    private function finish(): void
+    {
+        try {
+            $this->close();
+        } catch (Throwable $e) {
+            report($e);
+        }
+    }
+
+    private function wasCutOff(): bool
+    {
+        return ! $this->completed() && ! $this->left;
     }
 
     /**

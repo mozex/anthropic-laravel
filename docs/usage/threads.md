@@ -43,6 +43,8 @@ if ($state = Cache::get("support-chat:{$user->id}")) {
 }
 ```
 
+`restore()` puts the stored fields in place of the ones above. The state never holds an MCP server's `authorization_token`, so with MCP servers, call `$thread->update(['mcp_servers' => [...]])` after it. Tools come back as their definitions, which is all a thread sends; give a [tool run](./tool-use.md#the-tool-runner) its tools again.
+
 The restored thread goes on from its last reply, so its next turn still sends only the new messages. The API keeps a thread for a few minutes after its last reply, an hour at most, and once it's gone, that turn sends the whole history as a new one. Keep the JSON text itself: decoded into arrays and encoded again, an empty object inside a tool call comes back as an empty list, and the API can then refuse the thinking that follows it. `parameters()` holds plain arrays, so it has the same limit.
 
 A streamed turn's reply is only recorded when its stream ends, which for `toEventStream()` is after your controller returns, so save it from the stream's `onEnd()` (it runs after the thread records the reply):

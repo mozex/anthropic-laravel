@@ -424,7 +424,15 @@ test('rules give the schema the validator agrees with', function (array $rules, 
     ]]],
     'in values that read back as written' => [['score' => 'numeric|in:0.5,1,1.5'], ['score' => ['type' => 'number', 'enum' => [0.5, 1, 1.5]]]],
     'in values that do not, as strings' => [['score' => 'numeric|in:0.5,1.0'], ['score' => ['type' => 'string', 'enum' => ['0.5', '1.0']]]],
-    'an array in, cast to its items' => [['ids' => 'required|array|in:1,2', 'ids.*' => 'integer'], ['ids' => ['type' => 'array', 'items' => ['type' => 'integer', 'enum' => [1, 2]]]]],
+    'an array in, cast to its items' => [['ids' => 'required|array|in:1,2', 'ids.*' => 'integer'], ['ids' => ['type' => 'array', 'items' => ['type' => 'integer', 'enum' => [1, 2]], 'minItems' => 1]]],
+    'a required list, empty for Laravel when it has no item' => [['tags' => 'required|array|min:0', 'more' => 'required|array|min:2', 'rest' => 'array'], ['tags' => ['type' => 'array', 'minItems' => 1], 'more' => ['type' => 'array', 'minItems' => 2], 'rest' => ['type' => 'array']]],
+    'declined beside a rule that types the field or lists its values' => [['a' => 'declined|in:no,off', 'b' => 'declined|integer', 'c' => 'declined|string', 'd' => 'declined|boolean'], [
+        'a' => ['type' => 'string', 'enum' => ['no', 'off']],
+        'b' => ['type' => 'integer'],
+        'c' => ['type' => 'string'],
+        'd' => ['type' => 'boolean', 'enum' => [false]],
+    ]],
+    'filled, which fails a null' => [['site' => 'nullable|filled|url'], ['site' => ['type' => 'string', 'format' => 'uri']]],
     'a boolean in' => [['agreed' => 'boolean|in:1'], ['agreed' => ['type' => 'boolean', 'enum' => [true]]]],
     'accepted' => [['terms' => 'accepted'], ['terms' => ['type' => 'boolean', 'enum' => [true]]]],
     'declined, null or not' => [['ads' => 'nullable|declined'], ['ads' => ['type' => 'boolean', 'enum' => [false]]]],
@@ -472,6 +480,33 @@ test('a field Laravel fails when it is missing is required', function () {
 
     expect(Schema::of($rules)['required'])->toBe(['terms', 'ads', 'note', 'more'])
         ->and(array_keys(Validator::make([], $rules)->errors()->toArray()))->toBe(['terms', 'ads', 'note', 'more.agreed']);
+});
+
+test('sometimes keeps a field optional, whatever else would require it', function () {
+    $rules = ['name' => 'required|string', 'terms' => 'sometimes|accepted', 'ads' => 'sometimes|declined', 'note' => 'sometimes|present|string', 'plan' => 'sometimes|required|string', 'more.agreed' => 'sometimes|accepted'];
+    $fake = Anthropic::fake([structuredReply('{"name": "Ann"}')]);
+
+    expect(Anthropic::messages()->structured(structuredRequest(), $rules))->toBe(['name' => 'Ann'])
+        ->and($fake->sent(Messages::class)[0]->args()[0]['output_config']['format']['schema']['required'])->toBe(['name']);
+});
+
+test('a nullable field that another field\'s rule looks for is not asked for, since a null counts as there', function () {
+    $sent = fn (array $rules): array => Schema::format($rules)['schema']['required'];
+
+    // given the null, Laravel would drop the company's name, or fail the phone
+    expect($sent(['company_id' => 'nullable|integer', 'company_name' => 'exclude_with:company_id|string']))->toBe([])
+        ->and($sent(['email' => 'nullable|email', 'fax' => 'nullable|string', 'phone' => 'missing_with_all:email, fax|string']))->toBe([])
+        ->and($sent(['a.b' => 'nullable|string', 'c' => 'present_with:a.b']))->toBe([])
+        // `required_with` reads a null as missing
+        ->and($sent(['email' => 'nullable|email', 'name' => 'required_with:email|string']))->toBe(['email']);
+});
+
+test('a nullable field inside one without rules is asked for with it', function () {
+    $sent = Schema::format(['contact.email' => 'nullable|email', 'people.*.phone' => 'nullable|string', 'address' => 'array', 'address.city' => 'nullable|string', 'site.url' => 'sometimes|nullable|url'])['schema'];
+
+    expect($sent['required'])->toBe(['contact', 'people'])
+        ->and($sent['properties']['contact']['required'])->toBe(['email'])
+        ->and($sent['properties']['people']['items']['required'])->toBe(['phone']);
 });
 
 test('an in rule no value of its field type can meet throws', function () {

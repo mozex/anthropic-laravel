@@ -6,6 +6,7 @@ namespace Anthropic\Laravel\Livewire;
 
 use Anthropic\Responses\Messages\CreateStreamedResponse;
 use Anthropic\Responses\Messages\StreamResponse;
+use Throwable;
 
 /**
  * For a Livewire component: `$this->streamClaude($stream, to: 'answer')` streams the text into the element with
@@ -34,9 +35,12 @@ trait InteractsWithClaudeStreams
             }
 
             return $stream->finalText();
-        } finally {
-            // a stream that failed ends here, and frees the thread or conversation it's a turn of
-            $stream->close();
+        } catch (Throwable $e) {
+            // a stream that failed ends here, and frees the thread or conversation it's a turn of, which the exception's
+            // trace can keep it from
+            rescue(fn () => $stream->close());
+
+            throw $e;
         }
     }
 }

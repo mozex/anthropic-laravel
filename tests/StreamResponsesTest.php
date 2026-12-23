@@ -182,6 +182,41 @@ test('a browser response that fails ends its stream, so a thread it was a turn o
     expect($fake->sent(Messages::class))->toHaveCount(2);
 })->with(['toEventStream', 'toTextStream', 'toVercelStream']);
 
+test('a failure keeps its end marker when an onEnd() callback throws too, and both are reported', function (string $response, string $end) {
+    Exceptions::fake();
+    Anthropic::fake([CreateStreamedResponse::fake(textStreamEvents(['Hello']))]);
+    Route::get('/stream', fn () => Anthropic::messages()->createStreamed([])
+        ->onText(fn () => throw new RuntimeException('the cache is down'))
+        ->onEnd(fn () => throw new LogicException('the database is down'))
+        ->{$response}());
+
+    expect(substr($this->get('/stream')->streamedContent(), -strlen($end) ?: PHP_INT_MAX))->toBe($end);
+
+    Exceptions::assertReported(RuntimeException::class);
+    Exceptions::assertReported(LogicException::class);
+})->with([
+    // without its marker, EventSource reconnects, which bills the call again
+    ['toEventStream', "data: </stream>\n\n"],
+    ['toTextStream', ''],
+    ['toVercelStream', "data: [DONE]\n\n"],
+]);
+
+test('a stream your code closed is not one cut off', function (string $response, string $content) {
+    Exceptions::fake();
+    Anthropic::fake([CreateStreamedResponse::fake(textStreamEvents(['Hello', ' world']))]);
+    $stream = Anthropic::messages()->createStreamed([]);
+    $stream->onText(fn () => $stream->close());
+    Route::get('/stream', fn () => $stream->{$response}());
+
+    expect($this->get('/stream')->streamedContent())->toEndWith($content)->not->toContain('ended before');
+
+    Exceptions::assertNothingReported();
+})->with([
+    ['toEventStream', "event: update\ndata: Hello\n\nevent: update\ndata: </stream>\n\n"],
+    ['toTextStream', 'Hello'],
+    ['toVercelStream', "data: {\"type\":\"text-delta\",\"id\":\"text-0\",\"delta\":\"Hello\"}\n\ndata: [DONE]\n\n"],
+]);
+
 test('toVercelStream() sends a web search citation as a source, and an error as its part before [DONE]', function () {
     Exceptions::fake();
     Anthropic::fake([CreateStreamedResponse::fake(textStreamEvents(['Claude Shannon was born on April 30, 1916, in Petoskey, Michigan'], [

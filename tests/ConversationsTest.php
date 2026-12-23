@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Anthropic\Exceptions\BadRequestException;
 use Anthropic\Exceptions\OverloadedException;
 use Anthropic\Laravel\Conversations\Conversation;
 use Anthropic\Laravel\Conversations\ConversationMessage;
@@ -326,6 +327,20 @@ test('a run Claude refuses is taken back whole, so the next turn doesn\'t send w
         'its first reply' => [[$refusal]],
         'a reply after a tool ran' => [[CreateResponse::fake(['id' => 'msg_011CgZT9wyRuVTS1vFiVBniU', 'stop_reason' => 'tool_use', 'content' => [Blocks::toolUse('get_time')]]), $refusal]],
     ];
+});
+
+test('a conversation the API takes no thread from stays without one after a refused run', function () {
+    $unsupported = BadRequestException::fake(['details' => ['error_code' => 'thread_unsupported_request']]);
+    Anthropic::fake([$unsupported, CreateResponse::fake(['id' => 'msg_011CgZT9zeQfqX2AGTJXoTEF', 'stop_reason' => 'refusal', 'content' => []]), conversationAnswer()]);
+    $conversation = Conversation::start(conversationParameters(), mode: Conversation::THREAD);
+    $conversation->runTools([], 'Something Claude refuses');
+    Conversation::query()->findOrFail($conversation->id)->send('Hello');
+    $requests = conversationRequests();
+
+    // no third request on a thread, which the API would refuse again
+    expect($requests)->toHaveCount(3)
+        ->and($requests[2])->not->toHaveKey('thread')
+        ->and($requests[2]['messages'])->toBe([['role' => 'user', 'content' => 'Hello']]);
 });
 
 test('a run whose reply never matched its schema keeps the turns it finished, and goes on from them without running a tool again', function (string $mode) {
