@@ -138,7 +138,7 @@ class Conversation extends Model
     /**
      * Sends a turn, `$message` (a user message's text, a message, or a list of them) after anything staged, and stores
      * it with its reply. A message Claude refuses isn't kept, and neither is what the turn sent beside it, or without one:
-     * the tool results a failed run left, a paused turn, a message whose stream was cut off.
+     * the tool results a failed run left, a paused turn, a message sent again after its stream was cut off.
      *
      * @param  array<array-key, mixed>|string|null  $message
      * @param  array<string, mixed>  $parameters  fields of `create()` for this turn only
@@ -346,8 +346,8 @@ class Conversation extends Model
 
     /**
      * After a refusal, takes off the thread what the turn sent without being given it, or every later turn would send it
-     * again: a failed run's results, a paused reply, a message whose stream was cut off. The history the conversation
-     * started with stays.
+     * again: a failed run's results, a paused reply, a message sent again after its stream was cut off. The history the
+     * conversation started with stays.
      *
      * @param  array<array-key, mixed>|string|null  $message  what the turn was given
      */
