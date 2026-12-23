@@ -5,9 +5,9 @@ declare(strict_types=1);
 namespace Anthropic\Laravel\Events;
 
 /**
- * An HTTP attempt to the Claude API is about to go out. Every value is a scalar or an array, so a queued listener
- * can take it; the API key, a bearer token and any header named like a credential are left out. Only a JSON body is
- * decoded, never an upload.
+ * An HTTP attempt to the Claude API is about to go out. Every value is a scalar or an array; the API key, a bearer token
+ * and any header named like a credential are left out. Only a JSON body is decoded, never an upload. The body is whole, so
+ * a listener that queues it can pass the queue's payload limit: dispatch a job with the fields you need.
  */
 class RequestSending
 {

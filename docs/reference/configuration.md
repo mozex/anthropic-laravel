@@ -157,7 +157,7 @@ Guzzle middleware sees every attempt, retries included.
 
 A billed Messages call also dispatches `UsageRecorded`, with its tokens and who [`Anthropic::for()`](../usage/usage-ledger.md#billing-calls-to-someone) billed it to, whether the [usage ledger](../usage/usage-ledger.md) is on or not. A non-streamed call dispatches it just before `ResponseReceived`, and a stream when it ends.
 
-Every HTTP attempt dispatches events in `Anthropic\Laravel\Events`: `RequestSending`, then `ResponseReceived` with the status, the decoded body, the `usage`, the rate-limit `meta` and `durationMs`. A failure dispatches `RequestFailed` (an error status, or a connection failure with a null status), and a 429 also dispatches `RateLimited`, whose `errorCode` is `enforced_spend_limit_reached` for the monthly spend cap. Every value is a scalar or an array, so a queued listener can take them, and no credential is in them: no header that holds one (the key, a token, a gateway key), and in the bodies no MCP server's `authorization_token`, no credential on its way to a vault, no webhook `signing_secret`, no `secret` of a self-hosted environment's work item and no enrollment `url` of a user profile. Those body fields read `********` in the event; the call itself still sends and returns them. Register listeners in a service provider's `boot()`:
+Every HTTP attempt dispatches events in `Anthropic\Laravel\Events`: `RequestSending`, then `ResponseReceived` with the status, the decoded body, the `usage`, the rate-limit `meta` and `durationMs`. A failure dispatches `RequestFailed` (an error status, or a connection failure with a null status), and a 429 also dispatches `RateLimited`, whose `errorCode` is `enforced_spend_limit_reached` for the monthly spend cap. Every value is a scalar or an array, and no credential is in them: no header that holds one (the key, a token, a gateway key), and in the bodies no MCP server's `authorization_token`, no credential on its way to a vault, no webhook `signing_secret`, no `secret` of a self-hosted environment's work item and no enrollment `url` of a user profile. Those body fields read `********` in the event; the call itself still sends and returns them. Register listeners in a service provider's `boot()`:
 
 ```php
 use Anthropic\Laravel\Events\ResponseReceived;
@@ -458,13 +458,14 @@ public function register(): void
             'base_url' => config('anthropic.base_url'),
             'betas' => config('anthropic.beta'),
             'max_retries' => config('anthropic.max_retries'),
+            'headers' => config('anthropic.headers'),
             'http_client' => new Guzzle(['timeout' => 120, 'connect_timeout' => 5]),
         ])
         ->make());
 }
 ```
 
-The replacement is a new client, so it only has what you pass it: a null or blank value above keeps the default, and what else you rely on is yours to carry over. That's `withMiddleware(new \Anthropic\Middleware\RefusalFallbackMiddleware(config('anthropic.fallback_models', [])))` and your `middleware` entries when you use those keys, and `withMiddleware(new \Anthropic\Laravel\Middleware\DispatchesEvents(fn () => app('events')))` to keep the events and [token budgets](../usage/token-budgets.md) (a replacement's streams aren't charged, since the package's own client charges them when they end), `new \Anthropic\Laravel\Middleware\AddsToContext(fn () => app(\Illuminate\Log\Context\Repository::class))` to keep Context and `new \Anthropic\Laravel\Middleware\RecordsInTelescope` to keep the Telescope entries. Push `app(\Laravel\Nightwatch\Core::class)->guzzleMiddleware()` onto your Guzzle stack to keep Nightwatch. `laravel_client` needs a handler stack of its own (see below). `http.middleware` reaches only the package's own Guzzle client, so push your middleware onto the handler stack of the client you build. The package's own client is built first and handed to the closure, so the package still needs a key or token (its own, or laravel/ai's), or `ApiKeyIsMissing` is thrown before your closure runs. The replacement is the default connection only: named connections and `withApiKey()` still build the package's own client.
+The replacement is a new client, so it only has what you pass it: a null or blank value above keeps the default, and what else you rely on is yours to carry over. An app on laravel/ai's key passes `config('ai.providers.anthropic.key')` as `api_key`, and one on a `profile` or `federation` adds the client's [`withCredentials()`](./credentials.md); without either, the requests go out with no credential and every call is a 401. Add `withMiddleware(new \Anthropic\Middleware\RefusalFallbackMiddleware(config('anthropic.fallback_models', [])))` and your `middleware` entries when you use those keys, and `withMiddleware(new \Anthropic\Laravel\Middleware\DispatchesEvents(fn () => app('events')))` to keep the events (with `laravelEvents: true` for Laravel's own) and [token budgets](../usage/token-budgets.md) (a replacement's streams aren't charged, since the package's own client charges them when they end), `new \Anthropic\Laravel\Middleware\AddsToContext(fn () => app(\Illuminate\Log\Context\Repository::class))` to keep Context and `new \Anthropic\Laravel\Middleware\RecordsInTelescope` to keep the Telescope entries. Push `app(\Laravel\Nightwatch\Core::class)->guzzleMiddleware()` onto your Guzzle stack to keep Nightwatch. `laravel_client` needs a handler stack of its own (see below). `http.middleware` reaches only the package's own Guzzle client, so push your middleware onto the handler stack of the client you build. The package's own client is built first and handed to the closure, so the package still needs a key or token (its own, or laravel/ai's), or `ApiKeyIsMissing` is thrown before your closure runs. The replacement is the default connection only: named connections and `withApiKey()` still build the package's own client.
 
 To keep `laravel_client`, build your Guzzle client's `handler` as the package builds its own:
 
@@ -482,8 +483,12 @@ foreach (Http::getGlobalMiddleware() as $middleware) {
 $stack->push($pending->buildRecorderHandler());
 $stack->push($pending->buildStubHandler());
 
-// two options Laravel 12 reads without a default
-$stack->unshift(fn (callable $handler) => fn ($request, array $options) => $handler($request, $options + ['laravel_data' => [], 'on_stats' => fn () => null]));
+// two options Laravel 12 reads without a default, the first a GET's parameters for Http::assertSent()
+$stack->unshift(fn (callable $handler) => function ($request, array $options) use ($handler) {
+    parse_str($request->getMethod() === 'GET' ? $request->getUri()->getQuery() : '', $data);
+
+    return $handler($request, $options + ['laravel_data' => $data, 'on_stats' => fn () => null]);
+});
 
 new Guzzle(['handler' => $stack, 'timeout' => 120]);
 ```

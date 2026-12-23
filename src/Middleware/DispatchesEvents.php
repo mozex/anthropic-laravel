@@ -16,6 +16,7 @@ use Anthropic\Laravel\Ledger\Attribution;
 use Anthropic\Laravel\Middleware\Concerns\ReadsMessages;
 use Anthropic\Responses\Meta\MetaInformation;
 use Closure;
+use Exception;
 use Http\Discovery\Psr17Factory;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Http\Client\ConnectionException as LaravelConnectionException;
@@ -28,6 +29,7 @@ use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Testing\Fakes\Fake;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
+use ReflectionProperty;
 use Throwable;
 
 /**
@@ -114,8 +116,12 @@ class DispatchesEvents
             }
 
             if ($this->laravelEvents) {
-                // Without the exception behind it, which holds the request as sent: the key, and the URL's query.
-                $events->dispatch(new LaravelConnectionFailed(new LaravelRequest($public), new LaravelConnectionException($message)));
+                // Without the exception behind it or a trace, whose arguments (kept when `zend.exception_ignore_args` is
+                // off) hold the request as sent: the key, and the URL's query.
+                $failure = new LaravelConnectionException($message);
+                (new ReflectionProperty(Exception::class, 'trace'))->setValue($failure, []);
+
+                $events->dispatch(new LaravelConnectionFailed(new LaravelRequest($public), $failure));
             }
 
             throw $exception;
@@ -165,8 +171,10 @@ class DispatchesEvents
         }
 
         if ($status >= 400) {
-            // A cloud platform's own layer answers with a top-level message, and no error object.
-            $error = is_array($body['error'] ?? null) ? $body['error'] : ['message' => $body['message'] ?? $body['Message'] ?? null];
+            // A gateway may give its error as text, and a cloud platform's own layer a top-level message.
+            $error = $body['error'] ?? null;
+            $error = is_array($error) ? $error : ['message' => $error ?? $body['message'] ?? $body['Message'] ?? null];
+            $message = $error['message'] ?? null;
 
             if (isset($listening[RequestFailed::class])) {
                 $events->dispatch(new RequestFailed(
@@ -175,7 +183,7 @@ class DispatchesEvents
                     $uri,
                     $status,
                     is_string($error['type'] ?? null) ? $error['type'] : null,
-                    is_string($error['message'] ?? null) ? $error['message'] : "The API answered with a {$status}.",
+                    is_string($message) && $message !== '' ? self::withoutUrlSecrets($message) : "The API answered with a {$status}.",
                     self::requestId($response, $body),
                     $duration,
                 ));

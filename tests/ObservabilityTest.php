@@ -182,6 +182,17 @@ test('with telescope on, each attempt is a tagged client request without a crede
         ->and(json_encode($entry->content))->not->toContain('YOUR_TOKEN');
 });
 
+test('telescope tags an answer with the ID a cloud platform gave it, when it has no other', function () {
+    config(['anthropic.http.telescope' => true]);
+    Telescope::startRecording(false);
+    // composed: an answer from AWS's own layer
+    Http::fake(['api.anthropic.com/*' => Http::response(CreateResponse::fake()->toArray(), 200, ['x-amzn-requestid' => '0a1b2c3d-4e5f-6789-abcd-ef0123456789'])]);
+
+    Anthropic::messages()->create(observedMcpRequest());
+
+    expect(Telescope::$entriesQueue[0]->tags)->toBe(['anthropic', 'model:claude-opus-5-5', 'req:0a1b2c3d-4e5f-6789-abcd-ef0123456789']);
+});
+
 test('telescope records a failed attempt, and nothing while it isn\'t recording', function () {
     config(['anthropic.http.telescope' => true]);
     Http::fake(['api.anthropic.com/*' => Http::failedConnection()]);

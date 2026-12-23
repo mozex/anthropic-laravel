@@ -172,7 +172,8 @@ trait ReadsMessages
      */
     private static function withoutUrlSecrets(string $message): string
     {
-        return (string) preg_replace('~(https?://)(?:[^\s/?#@]*@)?([^\s?#]*)(?:[?#]\S*)?~i', '$1$2', $message);
+        // up to what a URL has to encode, so the quote or the bracket around it stays
+        return (string) preg_replace('~(https?://)(?:[^\s/?#@]*@)?([^\s?#]*)(?:[?#][^\s\]`"<>]*)?~i', '$1$2', $message);
     }
 
     /**

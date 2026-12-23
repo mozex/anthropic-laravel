@@ -60,13 +60,13 @@ This release requires `mozex/anthropic-php` 1.17. Read its [upgrade notes](https
 
 **Likelihood Of Impact: Low**
 
-The message of `RequestFailed` and of Laravel's `ConnectionFailed` has the URL without its query and user info, where a gateway key may ride. The `ConnectionException` that `ConnectionFailed` carries no longer has a previous exception, which held the request as sent, and Laravel's `ResponseReceived` has no `Set-Cookie`. The exception your own code catches is unchanged.
+The message of `RequestFailed` and of Laravel's `ConnectionFailed` has the URL without its query and user info, where a gateway key may ride. The `ConnectionException` that `ConnectionFailed` carries no longer has a previous exception or a trace, which held the request as sent, and Laravel's `ResponseReceived` has no `Set-Cookie`. The exception your own code catches is unchanged.
 
 ### ThrottlesAnthropic Releases A Job Whose Stream Went Silent
 
 **Likelihood Of Impact: Low**
 
-A stream that sends nothing for twice the request timeout throws a `TimeoutException`, so `ThrottlesAnthropic` releases the job as it does for any request without an answer. It used to throw a `RuntimeException`, which counted against `$maxExceptions`.
+A stream that sends nothing for twice the request timeout throws a `TimeoutException`, so `ThrottlesAnthropic` releases the job as it does for any request without an answer. It used to throw a `RuntimeException`, which counted against `$maxExceptions`. A release doesn't, and each run may be billed, so a job whose model thinks in silence for longer than that needs a higher `request_timeout`, or a short `retryUntil()`.
 
 ### The Messages Resource Gains thread() And toolRunner()
 

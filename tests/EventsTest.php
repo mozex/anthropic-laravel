@@ -197,8 +197,14 @@ test('a failure\'s message keeps no query or user info of the URL it names, in a
     // composed: a gateway that takes its key in the query, and cURL's own message, which ends with the URL
     config(['anthropic.http.laravel_client' => false, 'anthropic.http.laravel_events' => true, 'anthropic.base_url' => 'http://gw-user:gw-password@127.0.0.1:9', 'anthropic.request_timeout' => 2]);
     $recorded = eventsRecorded([RequestFailed::class, LaravelConnectionFailed::class]);
+    // an error tracker keeps the arguments in a trace
+    $ignoreArgs = (string) ini_set('zend.exception_ignore_args', '0');
 
-    expect(fn () => Anthropic::withOptions(['query' => ['gateway_key' => 'gw-secret']])->models()->list())->toThrow(ConnectionException::class);
+    try {
+        expect(fn () => Anthropic::withOptions(['query' => ['gateway_key' => 'gw-secret']])->models()->list())->toThrow(ConnectionException::class);
+    } finally {
+        ini_set('zend.exception_ignore_args', $ignoreArgs);
+    }
 
     [$failed, $laravel] = $recorded->getArrayCopy();
 
@@ -207,9 +213,24 @@ test('a failure\'s message keeps no query or user info of the URL it names, in a
             ->and($message)->not->toContain('gw-');
     }
 
-    // the exception behind it holds the request as sent, key and all
-    expect($laravel->exception->getPrevious())->toBeNull();
+    // the exception behind it and the arguments of a trace hold the request as sent, key and all
+    expect($laravel->exception->getPrevious())->toBeNull()
+        ->and($laravel->exception->getTrace())->toBe([]);
 });
+
+test('an error a gateway words itself reaches RequestFailed as the client reads it, without a URL\'s query', function (array $answer, string $message) {
+    // composed: the shapes a gateway in front of the API answers with
+    Http::fake(['api.anthropic.com/*' => Http::response($answer, 403)]);
+    $recorded = eventsRecorded([RequestFailed::class]);
+
+    expect(fn () => Anthropic::messages()->create(eventsRequest()))->toThrow(PermissionDeniedException::class);
+
+    expect($recorded[0]->message)->toBe($message);
+})->with([
+    'an error in text' => [['error' => 'invalid gateway key'], 'invalid gateway key'],
+    'a URL in the message' => [['message' => 'No route for "https://gw.test/v1/messages?gateway_key=gw-secret".'], 'No route for "https://gw.test/v1/messages".'],
+    'an empty message' => [['message' => ''], 'The API answered with a 403.'],
+]);
 
 test('a usage report is no billed message, though its path ends the same way', function () {
     // composed: a page with a usage of its own, which no report has today

@@ -116,6 +116,7 @@ $fake = Anthropic::fake([CreateResponse::fake()]);
 Anthropic::connection('support')->messages()->create([...]);
 
 $fake->assertSentOn('support', Messages::class);
+$fake->assertNotSentOn('billing', Messages::class);
 ```
 
 Every other assertion counts the calls of all connections, on a connection too: `Anthropic::connection('support')->assertSent(Messages::class)` passes on a call the default connection made.
