@@ -23,7 +23,7 @@ php artisan anthropic:skills:push resources/skills/financial_skill --skill=skill
 
 ## Creating a skill from a disk
 
-`createFromDisk()` sends every file below a directory on any disk, each named with the directory's last part and its path inside it. Each file is opened only when the request reaches it, so S3 doesn't hold a connection per file:
+`createFromDisk()` sends every file below a directory on any disk, each named with the directory's last part and its path inside it. Each file is opened only when the request reaches it, so S3 doesn't hold a connection per file. Dot files go too, a `.env` included, here and with `anthropic:skills:push`, so keep the directory to the skill's own files:
 
 ```php
 use Anthropic\Laravel\Facades\Anthropic;

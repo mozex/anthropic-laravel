@@ -26,6 +26,12 @@ A file on a disk goes the same way, S3 included. Either way the bytes are copied
 $file = Anthropic::files()->uploadFromDisk('s3', 'contracts/lease.pdf');
 ```
 
+The API works out this file's type too. It reads a CSV as `text/csv`, which a `document` block refuses, so for a CSV, Markdown or other text file Claude should read there, pass the type:
+
+```php
+$file = Anthropic::files()->uploadFromDisk('s3', 'exports/prices.csv', contentType: 'text/plain');
+```
+
 Add `expires_in_seconds` (3,600 to 7,776,000) to either and the API deletes the file's contents when the time's up: `uploadFromDisk('s3', $path, ['expires_in_seconds' => 86400])`, then `$file->expiresAt`. Max size is 500 MB per file, 1 TB per organization.
 
 ## Keeping the ID on a model
@@ -50,7 +56,7 @@ $document->anthropic_file->delete();
 $document->update(['anthropic_file' => null]);
 ```
 
-It takes a `FileResponse`, the file or its ID, and the model's array and JSON hold the ID. Its calls go through the default connection; `AsAnthropicFile::class.':support'` names another.
+It takes a `FileResponse`, the file or its ID, and the model's array and JSON hold the ID. Never fill the column from request input: an API key reads every file in its workspace, so an ID a user sends can be another customer's document. Its calls go through the default connection; `AsAnthropicFile::class.':support'` names another.
 
 ## Referencing a file in a message
 

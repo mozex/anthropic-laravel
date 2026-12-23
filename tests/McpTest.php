@@ -199,6 +199,18 @@ test('a client registered by name is built by laravel/mcp, its own filter applie
     Log::shouldHaveReceived('warning')->with('Anthropic::mcpTools() left out the [get_time] MCP tool: its inputSchema is no object schema.')->once();
 });
 
+test('a prefix keeps two servers\' tools of one name apart, each call going by the server\'s own name', function () {
+    Log::spy();
+    $transport = new McpTestTransport([mcpWeatherTool()], mcpWeatherResult());
+    [$tool] = Anthropic::mcpTools(mcpClient($transport), prefix: 'west_');
+    $tool->result(['id' => 'toolu_01A09q90qw90lq917835lq9', 'input' => ['location' => 'New York']]);
+
+    expect($tool->toArray()['name'])->toBe('west_get_weather')
+        ->and($transport->calls())->toBe([['name' => 'get_weather', 'arguments' => ['location' => 'New York']]])
+        // a prefix that makes the name one the API refuses leaves the tool out
+        ->and(Anthropic::mcpTools(mcpClient(new McpTestTransport([mcpWeatherTool()], mcpWeatherResult())), prefix: 'west.'))->toBe([]);
+});
+
 test('a server\'s JSON-RPC error reaches Claude with its own text', function () {
     // the MCP specification's tools/call error example
     $tool = Anthropic::mcpTools(mcpClient(new McpTestTransport([mcpWeatherTool()], ['error' => ['code' => -32602, 'message' => 'Unknown tool: invalid_tool_name']])))[0];

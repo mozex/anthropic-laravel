@@ -4,14 +4,15 @@ declare(strict_types=1);
 
 namespace Anthropic\Laravel\Tools;
 
+use Anthropic\Exceptions\ToolError;
 use Anthropic\Tools\Memory\StoredMemoryTool;
 use Closure;
 use Illuminate\Filesystem\FilesystemAdapter;
 use InvalidArgumentException;
 use League\Flysystem\CorruptedPathDetected;
 use League\Flysystem\FileAttributes;
-use League\Flysystem\FilesystemException;
 use RuntimeException;
+use Throwable;
 
 /**
  * The memory tool on a `Storage` disk: `/memories` is a directory of the disk (`memories`, or one per user, as
@@ -19,14 +20,15 @@ use RuntimeException;
  * the client's `FilesystemMemoryTool`. A listing reads each directory once, its entries' kinds and sizes with it, since
  * on S3 every call is a request. A disk has no exclusive create or safe move, so `create` and `rename` check that
  * nothing is there first, which another writer can race, and a local disk writes a file in place. A failure names the
- * path under `/memories`, never the disk's: a Flysystem exception, whose message holds the path on disk, is wrapped.
+ * path under `/memories`, never the disk's: whatever the disk throws, whose message can hold the path on disk, is wrapped.
  */
 class DiskMemoryTool extends StoredMemoryTool
 {
     private readonly string $directory;
 
     /**
-     * @param  string  $directory  the disk's directory that is `/memories`, without `.` or `..`
+     * @param  string  $directory  the disk's directory that is `/memories` (`.` for the whole disk), without `..` or an empty
+     *                             part, which an ID that's missing leaves
      * @param  array<string, mixed>  $options  the definition's other keys, as they are
      */
     public function __construct(
@@ -37,13 +39,28 @@ class DiskMemoryTool extends StoredMemoryTool
         parent::__construct($options);
 
         // normalized once, so a moved file's path is the directory's own
-        $parts = array_values(array_filter(explode('/', str_replace('\\', '/', $directory)), fn (string $part): bool => $part !== '' && $part !== '.'));
+        $parts = explode('/', str_replace('\\', '/', $directory));
+
+        // `memories/{$user?->id}` without an ID would be the directory that holds every user's
+        if (array_filter($parts, fn (string $part): bool => trim($part) === '') !== []) {
+            throw new InvalidArgumentException("The memory directory [{$directory}] has an empty part: is an ID missing from it? Give `.` for the whole disk.");
+        }
+
+        $parts = array_values(array_filter($parts, fn (string $part): bool => $part !== '.'));
 
         if (in_array('..', $parts, true)) {
             throw new InvalidArgumentException("The memory directory [{$directory}] can't contain `..`.");
         }
 
         $this->directory = implode('/', $parts);
+    }
+
+    protected function confine(string $path, string $memoryPath): void
+    {
+        // on a local disk, a Windows path with `:` names a file's hidden stream, out of every listing
+        if (PHP_OS_FAMILY === 'Windows' && str_contains($path, ':')) {
+            throw new ToolError("Error: The path {$memoryPath} can't contain `:` on this system.");
+        }
     }
 
     protected function kind(string $path): ?string
@@ -64,7 +81,7 @@ class DiskMemoryTool extends StoredMemoryTool
         } catch (CorruptedPathDetected) {
             // a name Flysystem won't take (a zero-width joiner, a bidirectional mark) holds nothing here
             return null;
-        } catch (FilesystemException $e) {
+        } catch (Throwable $e) {
             throw $this->failed('check', $path, $e);
         }
     }
@@ -95,7 +112,8 @@ class DiskMemoryTool extends StoredMemoryTool
     protected function remove(string $path): void
     {
         $full = $this->full($path);
-        $removed = $this->attempt(fn (): bool => $this->kind($path) === 'directory' ? $this->disk->deleteDirectory($full) : $this->disk->delete($full), 'delete', $path);
+        $directory = $this->kind($path) === 'directory';
+        $removed = $this->attempt(fn (): bool => $directory ? $this->disk->deleteDirectory($full) : $this->disk->delete($full), 'delete', $path);
 
         if (! $removed) {
             throw $this->failed('delete', $path);
@@ -115,32 +133,30 @@ class DiskMemoryTool extends StoredMemoryTool
             return;
         }
 
-        $this->attempt(function () use ($source, $target, $from): void {
+        $moved = $this->attempt(function () use ($source, $target): bool {
             // directory by directory, so an empty one goes too, then file by file: a disk like S3 can't move a directory
             foreach ([$source, ...$this->disk->allDirectories($source)] as $directory) {
-                $moved = $target.substr($directory, strlen($source));
+                $copy = $target.substr($directory, strlen($source));
 
-                if (! $this->disk->directoryExists($moved) && ! $this->disk->makeDirectory($moved)) {
-                    throw $this->failed('move', $from);
+                if (! $this->disk->directoryExists($copy) && ! $this->disk->makeDirectory($copy)) {
+                    return false;
                 }
             }
 
             foreach ($this->disk->allFiles($source) as $file) {
                 if (! $this->disk->move($file, $target.substr($file, strlen($source)))) {
-                    throw $this->failed('move', $from);
+                    return false;
                 }
             }
 
             // never deleted with a file in it: a case-insensitive disk can read a case variant of the source as the
             // source, and moving into it moves nothing out
-            if ($this->disk->allFiles($source) !== []) {
-                throw $this->failed('move', $from);
-            }
-
-            if (! $this->disk->deleteDirectory($source)) {
-                throw $this->failed('move', $from);
-            }
+            return $this->disk->allFiles($source) === [] && $this->disk->deleteDirectory($source);
         }, 'move', $from);
+
+        if (! $moved) {
+            throw $this->failed('move', $from);
+        }
     }
 
     protected function children(string $directory): array
@@ -176,7 +192,8 @@ class DiskMemoryTool extends StoredMemoryTool
     }
 
     /**
-     * Runs a disk call, a Flysystem exception becoming one that names the `/memories` path.
+     * Runs a disk call, whatever it throws becoming an exception that names the `/memories` path: Flysystem's hold the
+     * path on disk, and so do PHP's own, as a directory iterator's.
      *
      * @template T
      *
@@ -187,12 +204,12 @@ class DiskMemoryTool extends StoredMemoryTool
     {
         try {
             return $call();
-        } catch (FilesystemException $e) {
+        } catch (Throwable $e) {
             throw $this->failed($action, $path, $e);
         }
     }
 
-    private function failed(string $action, string $path, ?FilesystemException $previous = null): RuntimeException
+    private function failed(string $action, string $path, ?Throwable $previous = null): RuntimeException
     {
         return new RuntimeException("The memory tool couldn't {$action} /memories".($path === '' ? '' : "/{$path}").'.', previous: $previous);
     }

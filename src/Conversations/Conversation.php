@@ -11,6 +11,7 @@ use Anthropic\Laravel\Resources\Messages;
 use Anthropic\Laravel\Responses\StreamResponse;
 use Anthropic\Laravel\Threads\MessageThread;
 use Anthropic\Responses\Messages\CreateResponse;
+use Anthropic\Responses\Messages\StreamResponse as ClientStreamResponse;
 use Closure;
 use Illuminate\Contracts\Cache\Lock;
 use Illuminate\Contracts\Cache\LockProvider;
@@ -60,7 +61,11 @@ class Conversation extends Model
 
     protected $table = 'anthropic_conversations';
 
-    protected $guarded = [];
+    /**
+     * The package's own columns, so `update($request->all())` can't move a conversation to another owner or connection;
+     * a column the app adds can be filled.
+     */
+    protected $guarded = ['id', 'owner_type', 'owner_id', 'anthropic_connection', 'mode', 'state', 'turn', 'forked_from_id', 'forked_at'];
 
     /**
      * The system prompt and the tools' definitions are in it, which a conversation returned as JSON would show the user.
@@ -90,7 +95,7 @@ class Conversation extends Model
         $state = $thread->toArray();
         // on the owner's database, where its `claudeConversations()` looks, unless the model has one of its own
         $database = static::query()->getModel()->getConnectionName() ?? $owner?->getConnectionName();
-        $conversation = static::on($database)->make(['anthropic_connection' => $connection, 'mode' => $mode, 'turn' => 0, 'state' => self::stateText($state)]);
+        $conversation = static::on($database)->make()->forceFill(['anthropic_connection' => $connection, 'mode' => $mode, 'turn' => 0, 'state' => self::stateText($state)]);
 
         if ($owner instanceof Model) {
             $conversation->owner()->associate($owner);
@@ -117,7 +122,8 @@ class Conversation extends Model
      */
     public function messages(): HasMany
     {
-        return $this->hasMany(ConversationMessage::class)->orderBy('position');
+        // named, since a subclass's own name would give another key
+        return $this->hasMany(ConversationMessage::class, 'conversation_id')->orderBy('position');
     }
 
     /**
@@ -130,7 +136,8 @@ class Conversation extends Model
 
     /**
      * Sends a turn, `$message` (a user message's text, a message, or a list of them) after anything staged, and stores
-     * it with its reply.
+     * it with its reply. A message Claude refuses isn't kept, and neither is a turn still waiting before it, a tool call
+     * whose result went with it: sent again with every later turn, it would be refused each time.
      *
      * @param  array<array-key, mixed>|string|null  $message
      * @param  array<string, mixed>  $parameters  fields of `create()` for this turn only
@@ -149,7 +156,7 @@ class Conversation extends Model
      */
     public function stream(array|string|null $message = null, array $parameters = []): StreamResponse
     {
-        return $this->turn(fn (MessageThread $thread, Closure $store): StreamResponse => $thread->sendStream(self::message($message), $parameters)->onEnd($store), streamed: true);
+        return $this->turn(fn (MessageThread $thread, Closure $store): StreamResponse => $thread->sendStream(self::message($message), $parameters)->onEnd(fn (ClientStreamResponse $stream) => $store($stream->currentMessage())), streamed: true);
     }
 
     /**
@@ -157,7 +164,8 @@ class Conversation extends Model
      * when given. A run that fails partway keeps the turns it finished, without a reply whose calls went unanswered;
      * run it again without a message to go on. A reply that never matched its schema (`schema_enforcement_failed`) isn't
      * kept: run again without a message when the run got another reply before it, else with its message again, which was
-     * taken back. A run Claude refuses is taken back whole, as `send()` takes a refused message back. The tools' definitions stay with the conversation, their handlers don't.
+     * taken back. A run Claude refuses is taken back whole, as `send()` takes a refused message back. The tools' definitions
+     * stay with the conversation, their handlers don't.
      *
      * @param  list<class-string|object|array<array-key, mixed>>  $tools
      * @param  array<array-key, mixed>|string|null  $message
@@ -203,10 +211,11 @@ class Conversation extends Model
     public function fork(?int $at = null): static
     {
         $state = $this->thread()->fork($at)->toArray();
-        $conversation = $this->replicate(['state', 'turn'])->setConnection($this->getConnectionName());
-        // replicate() copies the loaded relations, which are this conversation's messages and its own fork source
+        // from the row as stored: this model can hold counts a query added, or only some of its columns
+        $stored = $this->newModelQuery()->whereKey($this->getKey())->useWritePdo()->firstOrFail();
+        $conversation = $stored->replicate(['state', 'turn'])->setConnection($this->getConnectionName());
         $conversation->setRelations(array_intersect_key($this->getRelations(), ['owner' => true]));
-        $conversation->fill(['state' => self::stateText($state), 'turn' => 0, 'forked_from_id' => $this->getKey(), 'forked_at' => count($state['messages'])]);
+        $conversation->forceFill(['state' => self::stateText($state), 'turn' => 0, 'forked_from_id' => $this->getKey(), 'forked_at' => count($state['messages'])]);
 
         $conversation->getConnection()->transaction(function () use ($conversation, $state): void {
             $conversation->save();
@@ -269,7 +278,7 @@ class Conversation extends Model
      *
      * @template T
      *
-     * @param  Closure(MessageThread, Closure(): void): T  $turn
+     * @param  Closure(MessageThread, Closure(?CreateResponse): void): T  $turn
      * @return T
      */
     private function turn(Closure $turn, bool $streamed = false, bool $keepsProgress = false): mixed
@@ -283,8 +292,9 @@ class Conversation extends Model
             // deleted since throws before its request is made
             $turnAt = $this->storedRow()->firstOrFail(['turn'])->turn;
             $thread = $this->thread();
-            $store = function () use ($thread, $turnAt, $lock): void {
+            $store = function (?CreateResponse $reply) use ($thread, $turnAt, $lock): void {
                 try {
+                    self::takeBackWaiting($thread, $reply);
                     $this->store($thread, $turnAt);
                 } finally {
                     $lock->release();
@@ -310,6 +320,7 @@ class Conversation extends Model
             if ($streamed) {
                 $release = false;
             } else {
+                self::takeBackWaiting($thread, $result instanceof CreateResponse ? $result : null);
                 $this->store($thread, $turnAt);
             }
 
@@ -319,6 +330,33 @@ class Conversation extends Model
                 $lock->release();
             }
         }
+    }
+
+    /**
+     * After a refusal, takes a last reply that still waits off the thread, with everything after it: its tool calls'
+     * results, which a failed run left to be sent, or the rest of its paused turn, is what Claude refused, and would be
+     * sent again with every later turn. The history `start()` was given has no reply of a turn's, and stays.
+     */
+    private static function takeBackWaiting(MessageThread $thread, ?CreateResponse $reply): void
+    {
+        if ($reply?->stop_reason !== 'refusal') {
+            return;
+        }
+
+        $messages = $thread->toArray()['messages'];
+        $stopped = fn (int $at): mixed => is_array($messages[$at]['response'] ?? null) ? $messages[$at]['response']['stop_reason'] ?? null : null;
+        $at = array_key_last(array_filter($messages, fn (array $message): bool => is_array($message['response'] ?? null)));
+
+        if ($at === null || ! in_array($stopped($at), ['tool_use', 'pause_turn'], true)) {
+            return;
+        }
+
+        // a turn paused more than once is several replies in a row
+        while ($at > 0 && $stopped($at - 1) === 'pause_turn') {
+            $at--;
+        }
+
+        $thread->rewindTo($thread->fork($at));
     }
 
     /**

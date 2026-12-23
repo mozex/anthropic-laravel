@@ -47,6 +47,10 @@ Each turn stores its new messages and the reply in `anthropic_conversation_messa
 
 A conversation is kept on its owner's database connection, so when the owner model sets a `$connection` of its own, run the migration there. Returned as JSON, a conversation leaves out its `state` column, which holds the system prompt and the tools' definitions.
 
+The package's own columns can't be mass assigned, so `$conversation->update($request->all())` changes only columns you added, such as a title. Set the others yourself: `$conversation->anthropic_connection = 'support'`, then `save()`.
+
+Don't call `send()` inside a `DB::transaction()` of your own. A rollback loses the turn after Claude was billed for it, and on MySQL the transaction keeps reading the conversation as it was when it began, so a turn stored meanwhile ends in a `ConversationChanged`.
+
 ## Replay or thread
 
 By default each turn sends the whole history, which works on every platform. Add a top-level `'cache_control' => ['type' => 'ephemeral']` to the fields and each turn caches the history for the next. With `Conversation::THREAD`, the API keeps the history instead (the message threads beta), so each turn sends only its new messages. The history is still stored, and a thread the API has lost is sent again from it; a request the API can't thread goes on with the whole history from then on. A thread keeps the `system` and `tools` it started with, so start a threaded conversation with its tools:
@@ -71,11 +75,37 @@ $reply = $conversation->runTools([LookupOrder::class], 'Where is order 1234?');
 
 A plain `send()` after that can get a reply that calls a tool. Nothing answers it for you, not even a later `runTools()`, so send the result back yourself, a user message holding its `tool_result` blocks, or keep tool conversations on `runTools()`. A run that fails partway, an overloaded API say, keeps the turns it finished: their tools have run and their replies were billed. Call `runTools()` again without a message to go on. A run that fails before its first reply stores nothing, so send its message again. A run Claude refuses stores nothing either, at its first reply or after a few tools have run: a refused message left in the history gets every later turn refused too. Check the reply's `stop_reason` for `refusal` and have the user rephrase, but note that Claude no longer knows of the tools that had already run, and may run them again.
 
+A refusal also takes back a turn that was still waiting when you sent it: tool results a failed run left behind, or a turn the API had paused, go together with the reply they belong to. Sent again, they would be refused every time.
+
+A `send()` whose reply stops with `pause_turn` isn't done: a server tool is still running. Call `send()` again without a message until it stops with something else. The API refuses a user message while a server tool's call has no result. `runTools()` does this for you.
+
 A reply whose `stop_reason` is `schema_enforcement_failed`, on models later than Claude 5.5, is dropped alone. When the run got a reply before it, because a tool ran or a server tool paused the turn, call `runTools()` without a message, and no tool runs twice. Otherwise its message was taken back, as `send()` and `stream()` take theirs back, so send it again.
 
 The third argument holds fields for that run only, such as `['max_tokens' => 4096]`; a threaded conversation can't take a `system` there, since a thread keeps the one it started with. The API holds a thread to its first `model`, `tool_choice`, `thinking`, `output_config`, `context_management` and betas as well, and refuses a turn that brings another, so set those when the conversation starts.
 
 An MCP server's `authorization_token` is never stored with the conversation. Give `mcp_servers` with each turn instead: `$conversation->send($message, ['mcp_servers' => [$server->toArray()]])`.
+
+## When the system prompt or tools change
+
+Since Claude 5.1, the thinking in a conversation is tied to the `system`, `tools` and messages that came before it. Opus 5.6 and Sonnet 5.6 answer a 400 ("The block is bound to a different conversation") when one of them has changed: a `system` given for one run, a tool added later, or a deploy that rewords one sentence of a tool's description. In thread mode `runTools()` throws a `LogicException` instead, until you fork the conversation.
+
+The way around it is to leave both as the conversation started, and to say what's new in a `system` message after the user's:
+
+```php
+$conversation->send([
+    ['role' => 'user', 'content' => $request->input('message')],
+    ['role' => 'system', 'content' => 'The customer upgraded to the Pro plan.'],
+]);
+```
+
+For a conversation whose tools did change, have the API drop the thinking it can't check. Claude loses that reasoning and the conversation goes on. Send this with every later turn, since the API doesn't remember it:
+
+```php
+$conversation->runTools([LookupOrder::class], $message, [
+    'thinking' => ['type' => 'adaptive', 'block_binding' => ['prefix_mismatch_behavior' => 'drop_block']],
+    'betas' => ['thinking-binding-controls-2026-08-01'],
+]);
+```
 
 ## Concurrent turns
 
@@ -98,6 +128,15 @@ use Anthropic\Laravel\Conversations\Conversation;
 use Illuminate\Support\Facades\Schedule;
 
 Schedule::command('model:prune', ['--model' => [Conversation::class]])->daily();
+```
+
+`model:prune` reads one database connection, the model's own. For conversations kept on an owner's other connection, schedule a subclass that names it:
+
+```php
+class TenantConversation extends Conversation
+{
+    protected $connection = 'tenant';
+}
 ```
 
 ## Testing

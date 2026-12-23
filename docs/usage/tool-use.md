@@ -171,7 +171,9 @@ $reply = Anthropic::messages()->toolRunner([
 ], [$memory])->runUntilDone();
 ```
 
-Every path Claude sends stays inside that directory: one that climbs out with `..` is refused with an error Claude reads, and `/memories` itself can't be deleted. A disk can't create a file exclusively or move one safely, so `create` and `rename` check first, which two writers at once can race. In tests, `Storage::fake('memory')` gives the tool a disk you can read back.
+Take the ID from a user you know is there. With `$user?->id` and no user, the directory would be `memories/`, the one that holds everyone's, so the tool throws on a directory with an empty part (pass `.` to use a whole disk).
+
+Every path Claude sends stays inside that directory: one that climbs out with `..` is refused with an error Claude reads, and `/memories` itself can't be deleted. A `view` shows up to 16,000 characters of a file and tells Claude where to read on. A disk can't create a file exclusively or move one safely, so `create` and `rename` check first, which two writers at once can race. In tests, `Storage::fake('memory')` gives the tool a disk you can read back.
 
 ## Computer and browser toolsets
 
@@ -216,6 +218,8 @@ $reply = Anthropic::messages()->toolRunner($parameters, [
 ```
 
 Each call goes through the client, so its token or OAuth session and its timeout apply, and it fires `ToolCalled` like any tool. A client failure reaches Claude as `Error: The [x] MCP tool's server failed the call.`, without the server's URL, and the original goes to your error tracker; an error the server answers with goes with its own text. Listing the tools connects to the server, so build them where the run starts, not in a constructor that runs on every request. A tool the API can't take (`issues.list`, with its dot, or one without an object schema) is left out with a warning in the log; leave it out yourself with the client's `exceptTools()` or its `tools.except` config key. The second argument goes on every tool, so leave `cache_control` out of it: a request takes four breakpoints.
+
+The API refuses two tools of one name. When two servers share one, give a server's tools a prefix, which Claude sees and the server doesn't: `Anthropic::mcpTools('gitlab', prefix: 'gitlab_')`.
 
 `Anthropic::fake()` doesn't reach the MCP client, which still talks to its server. In tests, register a client of your own with `Laravel\Mcp\Facades\Mcp::registerClient()`, or, for a server reached by URL, fake its HTTP with `Http::fake()`. The [PHP docs' MCP section](https://mozex.dev/docs/anthropic-php/v1/usage/tool-use#tools-from-an-mcp-server) covers how results convert, and how prompts and resources become messages and content blocks.
 

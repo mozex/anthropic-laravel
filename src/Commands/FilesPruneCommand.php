@@ -23,6 +23,11 @@ class FilesPruneCommand extends Command
 {
     use ConfirmableTrait;
 
+    /**
+     * A hundred years: far enough past it, the date to delete before overflows into the future, and every file is older.
+     */
+    private const MAX_DAYS = 36500;
+
     protected $signature = 'anthropic:files:prune
         {--days= : Delete the files created more than this many days ago}
         {--dry-run : List the files that would be deleted, deleting none}
@@ -33,10 +38,10 @@ class FilesPruneCommand extends Command
 
     public function handle(AnthropicManager $manager): int
     {
-        $days = filter_var($this->option('days'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        $days = filter_var($this->option('days'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => self::MAX_DAYS]]);
 
         if ($days === false) {
-            $this->components->error('--days takes the age, in whole days of at least 1, past which files are deleted.');
+            $this->components->error('--days takes the age, in whole days from 1 to '.self::MAX_DAYS.', past which files are deleted.');
 
             return self::FAILURE;
         }
@@ -49,9 +54,15 @@ class FilesPruneCommand extends Command
             // every ID first: deleting while paging through opaque cursors could skip files; only the columns the
             // table shows are kept, so a large workspace fits in memory
             $old = [];
+            $undated = 0;
 
             foreach ($files->iterate(['limit' => 1000]) as $file) {
-                if (Date::parse($file->createdAt)->lt($cutoff)) {
+                $createdAt = rescue(fn () => Date::parse($file->createdAt), null, false);
+
+                if ($createdAt === null) {
+                    $this->components->warn("{$file->id} is kept: its date [{$file->createdAt}] can't be read.");
+                    $undated++;
+                } elseif ($createdAt->lt($cutoff)) {
                     $old[] = [$file->id, $file->filename, $file->createdAt];
                 }
             }
@@ -62,9 +73,9 @@ class FilesPruneCommand extends Command
         }
 
         if ($old === []) {
-            $this->components->info("No file is older than {$days} days.");
+            $this->components->info('No '.($undated === 0 ? '' : 'other ')."file is older than {$days} days.");
 
-            return self::SUCCESS;
+            return $undated === 0 ? self::SUCCESS : self::FAILURE;
         }
 
         $count = count($old);
@@ -102,6 +113,6 @@ class FilesPruneCommand extends Command
 
         $this->components->info("{$deleted} of {$count} file(s) deleted.");
 
-        return $deleted === $count ? self::SUCCESS : self::FAILURE;
+        return $deleted === $count && $undated === 0 ? self::SUCCESS : self::FAILURE;
     }
 }

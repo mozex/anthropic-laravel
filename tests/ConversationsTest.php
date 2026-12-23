@@ -31,6 +31,11 @@ uses(TestCase::class);
 // fake's envelope with the streaming page's container, and the MCP listing is the connector page's, with a composed empty
 // `properties`.
 
+class TenantConversation extends Conversation
+{
+    protected $connection = 'tenant';
+}
+
 class ConversationUser extends Model
 {
     use HasClaudeConversations;
@@ -521,6 +526,17 @@ test('a conversation lives on its owner\'s database connection, whatever the def
         ->and(DB::connection('tenant')->table('anthropic_conversations')->pluck('turn')->all())->toBe([1, 1])
         ->and(DB::connection('tenant')->table('anthropic_conversation_messages')->count())->toBe(6);
 
+    // model:prune reads the class's own connection: Conversation's is the default one, a subclass's this one
+    config(['anthropic.conversations.prune_after_days' => 30]);
+    DB::connection('tenant')->table('anthropic_conversations')->where('id', 1)->update(['updated_at' => now()->subDays(40)]);
+    $this->artisan('model:prune', ['--model' => [Conversation::class]])->assertSuccessful();
+    $kept = DB::connection('tenant')->table('anthropic_conversations')->count();
+    $this->artisan('model:prune', ['--model' => [TenantConversation::class]])->assertSuccessful();
+
+    expect($kept)->toBe(2)
+        ->and(DB::connection('tenant')->table('anthropic_conversations')->pluck('id')->all())->toBe([$fork->id])
+        ->and(DB::connection('tenant')->table('anthropic_conversation_messages')->count())->toBe(4);
+
     DB::purge('tenant');
     @unlink($database);
 });
@@ -682,4 +698,137 @@ test('the migration is published under its own tag, and a cache store that canno
         ->and(array_keys(BaseServiceProvider::pathsToPublish(ServiceProvider::class, 'anthropic-migrations'))[0])->not->toContain('conversations')
         ->and(fn () => $conversation->send('Hello'))->toThrow(InvalidArgumentException::class, 'A conversation turn needs a cache store that can lock')
         ->and(fn () => Conversation::start(conversationParameters(), mode: 'stateless'))->toThrow(InvalidArgumentException::class, "A conversation's mode is replay or thread, [stateless] given.");
+});
+
+test('a refusal takes a turn still waiting off the conversation too, so later turns don\'t send what was refused', function (string $mode, Closure $first, Closure $refused) {
+    $tools = [Anthropic::tool(fn (): string => '12:00', name: 'get_time')];
+    $call = fn (string $id): CreateResponse => CreateResponse::fake(['id' => $id, 'stop_reason' => 'tool_use', 'content' => [Blocks::toolUse('get_time', [], 'toolu_01A09q90qw90lq917835lq9')]]);
+    $refusal = CreateResponse::fake(['id' => 'msg_011CgZT9zeQfqX2AGTJXoTEF', 'stop_reason' => 'refusal', 'content' => []]);
+    [$replies, $streamed, $kept] = $first($call);
+    Anthropic::fake([...$replies, $streamed ? CreateStreamedResponse::fake($refusal) : $refusal, conversationAnswer()]);
+    // the history a conversation starts with is the app's, its last turn waiting too
+    $started = [['role' => 'user', 'content' => 'Hello'], ['role' => 'assistant', 'content' => 'Hello!']];
+    $conversation = Conversation::start([...conversationParameters(), 'messages' => $started, 'tools' => $tools], mode: $mode);
+    rescue(fn () => $conversation->runTools($tools, 'What time is it?'), report: false);
+    $waiting = $conversation->messages()->count();
+
+    expect($refused($conversation, $tools)->stop_reason)->toBe('refusal');
+
+    Conversation::query()->findOrFail($conversation->id)->send('And again');
+    $requests = conversationRequests();
+    $next = end($requests);
+
+    expect($waiting)->toBeGreaterThan(3)
+        ->and(array_column($next['messages'], 'role'))->toBe($kept)
+        ->and(array_slice($next['messages'], 0, 3))->toBe([...$started, ['role' => 'user', 'content' => 'What time is it?']])
+        ->and(end($next['messages']))->toBe(['role' => 'user', 'content' => 'And again'])
+        ->and($next['thread'] ?? null)->toBe($mode === Conversation::THREAD ? ['type' => 'create'] : null);
+})->with([Conversation::REPLAY, Conversation::THREAD])->with([
+    // a run that failed left its results waiting; what went on from them was refused
+    'runTools()' => [fn (Closure $call): array => [[$call('msg_011CgZT9wyRuVTS1vFiVBniU'), OverloadedException::fake()], false, ['user', 'assistant', 'user', 'user']], fn (Conversation $conversation, array $tools) => $conversation->runTools($tools)],
+    'send()' => [fn (Closure $call): array => [[$call('msg_011CgZT9wyRuVTS1vFiVBniU'), OverloadedException::fake()], false, ['user', 'assistant', 'user', 'user']], fn (Conversation $conversation) => $conversation->send('Go on')],
+    'stream()' => [fn (Closure $call): array => [[$call('msg_011CgZT9wyRuVTS1vFiVBniU'), OverloadedException::fake()], true, ['user', 'assistant', 'user', 'user']], fn (Conversation $conversation) => $conversation->stream()->finalMessage()],
+    // only the last round goes, a tool that ran before it stays with its result
+    'after two rounds' => [fn (Closure $call): array => [[$call('msg_011CgZT9wyRuVTS1vFiVBniU'), $call('msg_01XFDUDYJgAACzvnptvVoYEL'), OverloadedException::fake()], false, ['user', 'assistant', 'user', 'assistant', 'user', 'user']], fn (Conversation $conversation, array $tools) => $conversation->runTools($tools)],
+    // composed: the pause_turn page's flow, paused twice
+    'a paused turn' => [fn (Closure $call): array => [[
+        CreateResponse::fake(['id' => 'msg_011CgZT9wyRuVTS1vFiVBniU', 'stop_reason' => 'pause_turn', 'content' => [Blocks::serverToolUse(), Blocks::webSearchToolResult()]]),
+        CreateResponse::fake(['id' => 'msg_01XFDUDYJgAACzvnptvVoYEL', 'stop_reason' => 'pause_turn', 'content' => [Blocks::serverToolUse()]]),
+        OverloadedException::fake(),
+    ], false, ['user', 'assistant', 'user', 'user']], fn (Conversation $conversation) => $conversation->send()],
+]);
+
+test('a refused answer to a call takes the call with it, and one to a finished turn or to the starting history nothing', function () {
+    $refusal = CreateResponse::fake(['id' => 'msg_01Aq9w938a90dw8q', 'stop_reason' => 'refusal', 'content' => []]);
+    Anthropic::fake([$refusal, conversationAnswer(), $refusal, conversationReply(), $refusal, conversationAnswer()]);
+    // composed: a history of the app's that ends with its tool's result
+    $history = [['role' => 'user', 'content' => 'Hello'], ['role' => 'assistant', 'content' => [['type' => 'tool_use', 'id' => 'toolu_01T1x1fJ34qAmk2tNTrN7Up6', 'name' => 'get_time', 'input' => []]]], conversationTimeResult()];
+    $conversation = Conversation::start([...conversationParameters(), 'messages' => $history]);
+    $roles = fn (): array => $conversation->messages()->pluck('role')->all();
+
+    $conversation->send();
+    $started = $roles();
+    $conversation->send();
+    $conversation->send('Something Claude refuses');
+    $finished = $roles();
+    $conversation->send('What time is it?');
+    $conversation->send(conversationTimeResult());
+
+    expect($started)->toBe(['user', 'assistant', 'user'])
+        ->and($finished)->toBe(['user', 'assistant', 'user', 'assistant'])
+        ->and($roles())->toBe(['user', 'assistant', 'user', 'assistant', 'user']);
+});
+
+test('a subclass keeps its messages under the same key and forks as itself, whatever its query loaded', function () {
+    $class = new class extends Conversation
+    {
+        protected $withCount = ['messages'];
+    };
+    $name = $class::class;
+    Anthropic::fake([conversationAnswer('msg_011CgZT9wyRuVTS1vFiVBniU'), conversationAnswer()]);
+    $conversation = $name::start(conversationParameters(), mode: Conversation::THREAD);
+    $conversation->send('Hello');
+    $loaded = $name::query()->findOrFail($conversation->id);
+    $fork = $loaded->fork();
+    // a query that read some of the columns only
+    $partial = Conversation::query()->select('id')->findOrFail($conversation->id)->fork();
+
+    expect($loaded->messages_count)->toBe(2)
+        ->and($fork)->toBeInstanceOf($name)
+        ->and($fork->messages()->count())->toBe(2)
+        ->and($fork->fresh()?->mode)->toBe(Conversation::THREAD)
+        ->and($partial->fresh()?->mode)->toBe(Conversation::THREAD)
+        ->and($fork->send('And again')->id)->toBe('msg_011CgZT9zeQfqX2AGTJXoTEF');
+});
+
+test('request input can fill a column of the app\'s, never one of the package\'s', function () {
+    Schema::table('anthropic_conversations', fn ($table) => $table->string('title')->nullable());
+    Anthropic::fake([conversationAnswer()]);
+    // a class of its own: Eloquent remembers a class's columns, which another test read without this one
+    $conversation = (new class extends Conversation {})::start(conversationParameters(), conversationUser());
+    $conversation->send('Hello');
+    $before = $conversation->fresh()?->getAttributes();
+    $conversation->update(['title' => 'An order', 'owner_type' => 'admin', 'owner_id' => 1, 'anthropic_connection' => 'other', 'mode' => 'thread', 'state' => '{}', 'turn' => 9, 'forked_from_id' => 3, 'forked_at' => 3, 'id' => 99]);
+    $message = $conversation->messages()->firstOrFail();
+    $message->update(['content' => 'Something else', 'conversation_id' => 2, 'role' => 'assistant']);
+
+    expect([...(array) $conversation->fresh()?->getAttributes(), 'updated_at' => null])->toBe([...(array) $before, 'title' => 'An order', 'updated_at' => null])
+        ->and($message->fresh()?->content)->toBe('Hello')
+        ->and($message->fresh()?->role)->toBe('user');
+});
+
+test('a conversation goes through its Anthropic connection, keeps a float a float, and stores no MCP token', function () {
+    config(['anthropic.connections.support' => ['api_key' => 'sk-ant-support']]);
+    // composed: a tool call with a whole number written as a float, as Claude can write one
+    $call = CreateResponse::fake(['stop_reason' => 'tool_use', 'content' => [Blocks::toolUse('convert', ['amount' => 20.0])]]);
+    Anthropic::fake([$call, conversationAnswer()]);
+    $server = ['type' => 'url', 'url' => 'https://example-server.modelcontextprotocol.io/sse', 'name' => 'example-mcp', 'authorization_token' => 'YOUR_TOKEN'];
+    $conversation = Conversation::start([...conversationParameters(), 'mcp_servers' => [$server]], connection: 'support');
+    $conversation->send('Convert 20 dollars', ['mcp_servers' => [$server]]);
+    $rows = DB::table('anthropic_conversation_messages')->pluck('content')->implode('');
+
+    Conversation::query()->findOrFail($conversation->id)->send([['role' => 'user', 'content' => [['type' => 'tool_result', 'tool_use_id' => 'toolu_01T1x1fJ34qAmk2tNTrN7Up6', 'content' => '18']]]]);
+
+    Anthropic::assertSentOn('support', Messages::class, 2);
+    expect(conversationRequests()[0]['mcp_servers'][0]['authorization_token'])->toBe('YOUR_TOKEN')
+        ->and((string) DB::table('anthropic_conversations')->value('state'))->toContain('example-mcp')->not->toContain('YOUR_TOKEN')
+        ->and($rows)->toContain('"amount":20.0');
+});
+
+test('the migration\'s names fit MySQL\'s 64 characters under a table prefix', function () {
+    config(['database.connections.prefixed' => ['driver' => 'mysql', 'host' => 'none.invalid', 'database' => 'app', 'username' => 'app', 'password' => '', 'prefix' => 'customer_app_', 'charset' => 'utf8mb4', 'collation' => 'utf8mb4_unicode_ci']]);
+    $default = DB::getDefaultConnection();
+    DB::setDefaultConnection('prefixed');
+
+    try {
+        $queries = DB::connection('prefixed')->pretend(fn () => (require __DIR__.'/../database/conversations/2026_10_31_000000_create_anthropic_conversations_tables.php')->up());
+    } finally {
+        DB::setDefaultConnection($default);
+    }
+
+    preg_match_all('/(?:constraint|unique|index) `([^`]+)`/', implode("\n", array_column($queries, 'query')), $names);
+
+    expect($names[1])->toHaveCount(5)
+        ->toContain('customer_app_anthropic_messages_position_unique', 'customer_app_anthropic_messages_conversation_foreign')
+        ->and(max(array_map(strlen(...), $names[1])))->toBeLessThanOrEqual(64);
 });

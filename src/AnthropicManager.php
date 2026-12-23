@@ -206,9 +206,11 @@ class AnthropicManager extends MultipleInstanceManager
      * would fail every request.
      *
      * @param  array<string, mixed>  $options  every tool's other definition keys, as `Mcp::tool()` takes them
+     * @param  string  $prefix  put before each tool's name for Claude (`github_`): the API takes a name once, and two
+     *                          servers can share one
      * @return list<McpTool>
      */
-    public function mcpTools(McpClient|string $client, array $options = []): array
+    public function mcpTools(McpClient|string $client, array $options = [], string $prefix = ''): array
     {
         if (! class_exists(McpClient::class)) {
             throw new InvalidArgumentException('Anthropic::mcpTools() reads an MCP client of laravel/mcp: composer require laravel/mcp.');
@@ -219,7 +221,7 @@ class AnthropicManager extends MultipleInstanceManager
 
         foreach ($client->tools() as $tool) {
             $refused = match (true) {
-                preg_match(Tool::NAME, $tool->name) !== 1 => 'the API takes a tool name of 1 to 128 letters, digits, underscores and hyphens',
+                preg_match(Tool::NAME, $prefix.$tool->name) !== 1 => 'the API takes a tool name of 1 to 128 letters, digits, underscores and hyphens',
                 ($tool->inputSchema['type'] ?? null) !== 'object' => 'its inputSchema is no object schema',
                 default => null,
             };
@@ -234,6 +236,7 @@ class AnthropicManager extends MultipleInstanceManager
                 ['name' => $tool->name, 'description' => $tool->description, 'inputSchema' => $tool->inputSchema],
                 fn (string $name, array $arguments): array => self::callMcpTool($tool, $arguments),
                 $options,
+                $prefix,
             );
         }
 

@@ -28,11 +28,6 @@ use Symfony\Component\HttpFoundation\File\UploadedFile;
  */
 class Files implements FilesContract
 {
-    /**
-     * The types that say nothing of a file (S3 stores one for an object put without a type), left to the API to detect.
-     */
-    private const GENERIC_TYPES = ['application/octet-stream', 'binary/octet-stream'];
-
     public function __construct(private readonly FilesContract $files) {}
 
     /**
@@ -54,21 +49,19 @@ class Files implements FilesContract
     }
 
     /**
-     * Uploads a file from a `Storage` disk as a stream, under its name and the type the disk knows it by.
+     * Uploads a file from a `Storage` disk as a stream, under its name, its type left to the API to detect: a disk's own
+     * guess can read notes with code in them as a script, which a `document` block doesn't take.
      *
      * @param  array<string, mixed>  $parameters  the upload's other fields, such as `expires_in_seconds`
+     * @param  string|null  $contentType  the type it goes under: `text/plain` for a CSV Claude is to read in a `document`
      */
-    public function uploadFromDisk(string $disk, string $path, array $parameters = []): FileResponse
+    public function uploadFromDisk(string $disk, string $path, array $parameters = [], ?string $contentType = null): FileResponse
     {
-        $storage = Storage::disk($disk);
-        $stream = $storage->readStream($path);
+        $stream = Storage::disk($disk)->readStream($path);
 
         if (! is_resource($stream)) {
             throw new InvalidArgumentException("The [{$disk}] disk has no file at [{$path}] to upload.");
         }
-
-        $mimeType = $storage->mimeType($path);
-        $contentType = is_string($mimeType) && ! in_array($mimeType, self::GENERIC_TYPES, true) ? $mimeType : null;
 
         return $this->files->upload([...$parameters, 'file' => Upload::fromStream($stream, self::name(basename($path)) ?? 'file', $contentType)]);
     }

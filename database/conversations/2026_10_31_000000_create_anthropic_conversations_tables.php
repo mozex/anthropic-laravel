@@ -10,6 +10,10 @@ return new class extends Migration
 {
     public function up(): void
     {
+        // Named, with the connection's prefix: the names Laravel makes of these tables' own leave MySQL's 64 characters
+        // no room for one.
+        $prefix = Schema::getConnection()->getTablePrefix();
+
         Schema::create('anthropic_conversations', function (Blueprint $table) {
             $table->id();
             // Owners with UUID or ULID keys: nullableUuidMorphs() or nullableUlidMorphs() instead.
@@ -27,9 +31,9 @@ return new class extends Migration
             $table->index('updated_at');
         });
 
-        Schema::create('anthropic_conversation_messages', function (Blueprint $table) {
+        Schema::create('anthropic_conversation_messages', function (Blueprint $table) use ($prefix) {
             $table->id();
-            $table->foreignId('conversation_id')->constrained('anthropic_conversations')->cascadeOnDelete();
+            $table->foreignId('conversation_id')->constrained('anthropic_conversations', indexName: $prefix.'anthropic_messages_conversation_foreign')->cascadeOnDelete();
             $table->unsignedInteger('position');
             $table->string('role', 16);
             // The message's content and a reply's response around it, as the exact JSON text the API takes back.
@@ -43,7 +47,7 @@ return new class extends Migration
             $table->string('stop_reason')->nullable();
             $table->unsignedInteger('turn');
             $table->timestamp('created_at')->nullable();
-            $table->unique(['conversation_id', 'position']);
+            $table->unique(['conversation_id', 'position'], $prefix.'anthropic_messages_position_unique');
         });
     }
 

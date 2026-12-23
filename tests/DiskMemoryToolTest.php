@@ -13,6 +13,8 @@ use Illuminate\Filesystem\FilesystemAdapter;
 use Illuminate\Support\Facades\Storage;
 use League\Flysystem\FilesystemOperator;
 use League\Flysystem\UnableToCheckExistence;
+use League\Flysystem\UnableToDeleteFile;
+use League\Flysystem\UnableToWriteFile;
 use Tests\TestCase;
 
 uses(TestCase::class);
@@ -139,11 +141,56 @@ test('a directory moved into a case variant of itself is never deleted with its 
 
 test('the directory is normalized, and one with .. is refused', function () {
     $disk = Storage::fake('memory');
-    $memory = new DiskMemoryTool($disk, './memories//1/');
+    $memory = new DiskMemoryTool($disk, './memories/./1');
 
     diskMemoryCall($memory, ['command' => 'create', 'path' => '/memories/a/b.txt', 'file_text' => 'x']);
     diskMemoryCall($memory, ['command' => 'rename', 'old_path' => '/memories/a', 'new_path' => '/memories/c']);
 
     expect($disk->get('memories/1/c/b.txt'))->toBe('x')
+        ->and(diskMemoryCall(new DiskMemoryTool($disk, '.'), ['command' => 'view', 'path' => '/memories/memories/1/c/b.txt'])['content'])->toEndWith("     1\tx")
         ->and(fn () => new DiskMemoryTool($disk, 'memories/../secrets'))->toThrow(InvalidArgumentException::class, '`..`');
+});
+
+test('a directory with an empty part, as an ID that is missing leaves, is refused: it would be everyone\'s', function (string $directory) {
+    $disk = Storage::fake('memory');
+
+    expect(fn () => new DiskMemoryTool($disk, $directory))->toThrow(InvalidArgumentException::class, "The memory directory [{$directory}] has an empty part: is an ID missing from it?");
+})->with(['memories/', 'memories//notes', '/notes', '', 'memories/ ']);
+
+test('a write or a delete the disk fails, or anything it throws, is a failure that names no path of the disk', function (array $input, Closure $driver, string $error) {
+    $mock = Mockery::mock(FilesystemOperator::class);
+    $driver($mock);
+    $memory = new DiskMemoryTool(new FilesystemAdapter($mock, Mockery::mock(League\Flysystem\FilesystemAdapter::class)), 'memories/1');
+
+    expect(fn () => diskMemoryCall($memory, $input))->toThrow(function (RuntimeException $e) use ($error): void {
+        expect($e->getMessage())->toBe($error);
+    });
+})->with([
+    'a write' => [['command' => 'create', 'path' => '/memories/notes.txt', 'file_text' => 'x'], function ($mock): void {
+        $mock->shouldReceive('fileExists', 'directoryExists')->andReturn(false);
+        // Laravel's disk answers false for it, unless it's set to throw
+        $mock->shouldReceive('write')->andThrow(UnableToWriteFile::atLocation('/var/www/storage/app/memories/1/notes.txt'));
+    }, "The memory tool couldn't write /memories/notes.txt."],
+    'a delete' => [['command' => 'delete', 'path' => '/memories/notes.txt'], function ($mock): void {
+        $mock->shouldReceive('fileExists')->andReturn(true);
+        $mock->shouldReceive('delete')->andThrow(UnableToDeleteFile::atLocation('/var/www/storage/app/memories/1/notes.txt'));
+    }, "The memory tool couldn't delete /memories/notes.txt."],
+    // what PHP's directory iterator throws, a RuntimeException too, for one it can't open
+    'an iterator\'s exception' => [['command' => 'delete', 'path' => '/memories/archive'], function ($mock): void {
+        $mock->shouldReceive('fileExists')->andReturn(false);
+        $mock->shouldReceive('directoryExists')->andReturn(true);
+        $mock->shouldReceive('deleteDirectory')->andThrow(new UnexpectedValueException('RecursiveDirectoryIterator::__construct(/var/www/storage/app/memories/1/archive): Failed to open directory: Permission denied'));
+    }, "The memory tool couldn't delete /memories/archive."],
+    'an exception from a check' => [['command' => 'view', 'path' => '/memories/notes.txt'], function ($mock): void {
+        $mock->shouldReceive('fileExists')->andThrow(new UnexpectedValueException('/var/www/storage/app/memories/1/notes.txt'));
+    }, "The memory tool couldn't check /memories/notes.txt."],
+]);
+
+test('on Windows, a path with a colon, which would name a hidden stream of a file, is refused', function () {
+    if (PHP_OS_FAMILY !== 'Windows') {
+        $this->markTestSkipped('Hidden streams are Windows\' own.');
+    }
+
+    expect(diskMemoryCall(new DiskMemoryTool(Storage::fake('memory')), ['command' => 'create', 'path' => '/memories/notes.txt:s', 'file_text' => 'hidden']))
+        ->toMatchArray(['content' => "Error: The path /memories/notes.txt:s can't contain `:` on this system.", 'is_error' => true]);
 });

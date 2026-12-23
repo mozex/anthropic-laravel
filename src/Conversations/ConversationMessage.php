@@ -32,7 +32,10 @@ class ConversationMessage extends Model
 
     protected $table = 'anthropic_conversation_messages';
 
-    protected $guarded = [];
+    /**
+     * The package's own columns; one the app adds, a rating say, can be filled.
+     */
+    protected $guarded = ['id', 'conversation_id', 'position', 'role', 'content', 'extra', 'response', 'partial', 'response_id', 'model', 'stop_reason', 'turn', 'created_at'];
 
     /**
      * @return BelongsTo<Conversation, $this>

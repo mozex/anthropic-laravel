@@ -67,24 +67,25 @@ test('an uploaded file goes under the name it was uploaded with, its type left t
         ->and(Anthropic::sent(Files::class)[0]->args()[0]['expires_in_seconds'])->toBe(3600);
 });
 
-test('a file on a disk uploads as a stream, never read whole, under its name and the disk\'s type', function () {
+test('a file on a disk uploads as a stream, never read whole, under its name, its type left to the API unless it\'s given', function (array $arguments, ?string $contentType) {
     Anthropic::fake([FileResponse::fake()]);
     $stream = fopen('php://memory', 'r+b');
     fwrite($stream, '%PDF-1.4');
     rewind($stream);
     $disk = Mockery::mock(FilesystemAdapter::class);
     $disk->shouldReceive('readStream')->with('contracts/a.pdf')->andReturn($stream);
-    $disk->shouldReceive('mimeType')->with('contracts/a.pdf')->andReturn('application/pdf');
-    $disk->shouldNotReceive('get');
+    // a disk can read notes with code in them as a script
+    $disk->shouldNotReceive('get', 'mimeType');
     Storage::set('contracts', $disk);
 
-    Anthropic::files()->uploadFromDisk('contracts', 'contracts/a.pdf', ['expires_in_seconds' => 3600]);
+    Anthropic::files()->uploadFromDisk('contracts', 'contracts/a.pdf', ['expires_in_seconds' => 3600], ...$arguments);
 
     expect(sentUpload()->filename)->toBe('a.pdf')
-        ->and(sentUpload()->contentType)->toBe('application/pdf')
+        ->and(sentUpload()->contentType)->toBe($contentType)
+        ->and(Anthropic::sent(Files::class)[0]->args()[0]['expires_in_seconds'])->toBe(3600)
         ->and((string) sentUpload()->stream)->toBe('%PDF-1.4')
         ->and(fn () => Anthropic::files()->uploadFromDisk('local', 'missing.pdf'))->toThrow(InvalidArgumentException::class, 'The [local] disk has no file at [missing.pdf] to upload.');
-});
+})->with(['left to the API' => [[], null], 'given' => [['contentType' => 'text/plain'], 'text/plain']]);
 
 test('a file downloads onto a disk as a stream, and the facade walks the pages', function () {
     Storage::fake('s3');
@@ -243,16 +244,30 @@ test('a file goes under a name the API takes, and an upload PHP refused or a fil
     unlink($path);
 });
 
-test('a disk\'s generic type is left to the API to detect', function () {
-    Anthropic::fake([FileResponse::fake()]);
-    $disk = Mockery::mock(FilesystemAdapter::class);
-    $disk->shouldReceive('readStream')->andReturn(fopen('php://memory', 'r+b'));
-    $disk->shouldReceive('mimeType')->andReturn('binary/octet-stream');
-    Storage::set('s3', $disk);
+test('anthropic:files:prune refuses days so many that the date they reach back to is in the future', function (string $days) {
+    Anthropic::fake([FileListResponse::fake(['data' => [['created_at' => now()->toIso8601ZuluString()]]])]);
 
-    Anthropic::files()->uploadFromDisk('s3', 'uploads/scan.pdf');
+    $this->artisan('anthropic:files:prune', ['--days' => $days, '--force' => true])
+        ->expectsOutputToContain('in whole days from 1 to 36500')
+        ->assertFailed();
 
-    expect(sentUpload()->contentType)->toBeNull();
+    Anthropic::assertNotSent(Files::class);
+})->with(['0', '36501', '1000000000000000']);
+
+test('anthropic:files:prune keeps a file whose date it can\'t read, names it, and fails', function () {
+    // composed: a date that isn't one, on a file listed before an old one
+    Anthropic::fake([
+        FileListResponse::fake(['data' => [['created_at' => 'soon']], 'next_page' => 'page_2']),
+        FileListResponse::fake(['data' => [['id' => 'file_011CPMxVD3fHLUhvTqtsQA5w', 'created_at' => '2025-01-01T00:00:00Z']]]),
+        DeletedFileResponse::fake(),
+    ]);
+
+    $this->artisan('anthropic:files:prune', ['--days' => 30, '--force' => true])
+        ->expectsOutputToContain("file_011CNha8iCJcU1wXNR6q4V8w is kept: its date [soon] can't be read.")
+        ->expectsOutputToContain('1 of 1 file(s) deleted.')
+        ->assertFailed();
+
+    Anthropic::assertNotSent(Files::class, fn (string $method, mixed $fileId = null): bool => $method === 'delete' && $fileId === 'file_011CNha8iCJcU1wXNR6q4V8w');
 });
 
 test('anthropic:files:prune walks every page, waits out a rate limit and takes a file already gone as deleted', function () {
