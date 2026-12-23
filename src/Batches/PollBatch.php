@@ -150,25 +150,27 @@ class PollBatch implements ShouldBeUnique, ShouldQueue
             foreach ($results ?? [] as $individual) {
                 $read++;
                 $message = $individual->result->message;
-                $usage = $message === null ? null : new UsageRecorded(
-                    connection: $this->anthropicConnection,
-                    model: $message->model,
-                    requestId: null,
-                    usage: $message->usage->toArray(),
-                    durationMs: null,
-                    batch: true,
-                    completed: true,
-                    billableType: $this->attribution['billableType'] ?? null,
-                    billableId: $this->attribution['billableId'] ?? null,
-                    feature: $this->attribution['feature'] ?? null,
-                    batchId: $this->messageBatchId,
-                    customId: $individual->customId,
-                    at: Date::now()->getTimestamp(),
-                    budgets: $this->attribution['budgets'] ?? [],
-                );
+                $usage = null;
 
-                // Counted before its events, so the result a listener throws on is counted too.
-                if ($message !== null && $usage !== null) {
+                if ($message !== null) {
+                    $usage = new UsageRecorded(
+                        connection: $this->anthropicConnection,
+                        model: $message->model,
+                        requestId: null,
+                        usage: $message->usage->toArray(),
+                        durationMs: null,
+                        batch: true,
+                        completed: true,
+                        billableType: $this->attribution['billableType'] ?? null,
+                        billableId: $this->attribution['billableId'] ?? null,
+                        feature: $this->attribution['feature'] ?? null,
+                        batchId: $this->messageBatchId,
+                        customId: $individual->customId,
+                        at: Date::now()->getTimestamp(),
+                        budgets: $this->attribution['budgets'] ?? [],
+                    );
+
+                    // Counted before its events, so the result a listener throws on is counted too.
                     foreach ($budgets as $index => $budget) {
                         $spent[$index] += $budget->tokensOf($message->usage);
                     }
