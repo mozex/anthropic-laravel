@@ -53,6 +53,10 @@ return [
     | and an identity token set below (the service account is optional).
     | The token is fetched when a request needs one and kept until it nears
     | its expiry; under federation, `workspace_id` scopes the minted token.
+    |
+    | A federation token is kept, encrypted, in the cache store named by
+    | `token_store`, or in the default store. With the database driver, name
+    | one that isn't part of your transactions: a rollback drops the token.
     */
 
     'profile' => env('ANTHROPIC_PROFILE'),
@@ -67,6 +71,8 @@ return [
         'identity_token_file' => env('ANTHROPIC_IDENTITY_TOKEN_FILE'),
         'identity_token' => env('ANTHROPIC_IDENTITY_TOKEN'),
     ],
+
+    'token_store' => env('ANTHROPIC_TOKEN_STORE'),
 
     /*
     |--------------------------------------------------------------------------

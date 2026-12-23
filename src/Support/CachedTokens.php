@@ -6,6 +6,7 @@ namespace Anthropic\Laravel\Support;
 
 use Anthropic\Contracts\TokenProviderContract;
 use Anthropic\Credentials\TokenCache;
+use Anthropic\Exceptions\OAuthException;
 use Anthropic\ValueObjects\AccessToken;
 use Closure;
 use Illuminate\Contracts\Cache\Lock;
@@ -20,10 +21,11 @@ use Throwable;
  * serves every request, job and worker sharing the store: PHP-FPM builds the client on every request and a queue
  * worker its named connections on every job, which an in-process cache alone would exchange again each time. One
  * process exchanges at a time (under a lock, when the store has them), since an identity token with a `jti` is good for
- * one exchange: while it does, the others go on with the stored token, and one without a token waits for it. A failed
- * refresh holds every process off for 10 seconds, as it does this one. After a 401 another token takes the stored one's
- * place, once there is one. The process keeps its own copy too, used whenever the store has none: no `APP_KEY`, a store
- * out of reach or keeping nothing, a token without an expiry.
+ * one exchange: while it does, the others go on with the stored token, and one without a token waits for it. One whose
+ * own exchange failed takes a token stored meanwhile. A failed refresh holds every process off for 10 seconds, as it does
+ * this one. After a 401 another token takes the stored one's place, once there is one; when that exchange is refused, no
+ * process asks for another in that token's place for 10 seconds. The process keeps its own copy too, used whenever the
+ * store has none: no `APP_KEY`, a store out of reach or keeping nothing, a token without an expiry.
  *
  * @internal
  */
@@ -35,9 +37,15 @@ class CachedTokens extends TokenCache
     private const LOCK_SECONDS = 30;
 
     /**
-     * How long a process without a token waits for another's exchange, which takes well under a second.
+     * How long a process without a token waits for the lock, which another's exchange holds for well under a second. A
+     * store that fails without throwing looks the same as a lock that's taken, so every process waits this long there.
      */
     private const WAIT_SECONDS = 5;
+
+    /**
+     * How long it waits in all while the store says an exchange is running: longer than the exchange client's timeout.
+     */
+    private const EXCHANGE_SECONDS = 25;
 
     /**
      * @param  Closure(): Encrypter  $encrypter  resolved on first use, so a client builds in an app without a key
@@ -87,17 +95,22 @@ class CachedTokens extends TokenCache
 
     protected function refresh(?AccessToken $refused = null): AccessToken
     {
-        $kept = $this->kept();
-        $usable = $kept !== null && ! $this->expiring($kept[0]) && $kept[0]->token() !== $refused?->token() ? $kept[0] : null;
+        $usable = $this->usable($refused);
 
         // another process's refresh failed moments ago: the kept token until it's tried again
-        if ($usable !== null && $this->quietly(fn (): bool => $this->cache->has($this->key.':retry')) === true) {
+        if ($usable !== null && $this->marked(':retry')) {
             return $usable;
+        }
+
+        // the exchange in this token's place was refused moments ago, and so would this one be: a 401 that isn't about the
+        // token goes back at once, rather than behind every other request's
+        if ($refused !== null && $this->marked($this->refusal($refused))) {
+            return $refused;
         }
 
         $lock = $this->lock();
         // another process is exchanging: the kept token while it has more than 30 seconds left, else that process's
-        $locked = $lock !== null && $this->quietly(fn (): bool => $lock->get() || ($usable === null && $lock->block(self::WAIT_SECONDS))) === true;
+        $locked = $lock !== null && $this->locked($lock, wait: $usable === null);
 
         if ($lock !== null && ! $locked && $usable !== null) {
             return $usable;
@@ -111,6 +124,12 @@ class CachedTokens extends TokenCache
                 return $kept[0];
             }
 
+            // or its refusal
+            if ($refused !== null && $this->marked($this->refusal($refused))) {
+                return $refused;
+            }
+
+            $locked && $this->mark(':exchanging', self::LOCK_SECONDS);
             $token = parent::refresh($refused);
 
             // a store that took no new token would give the refused one back; one that still works stays for the others
@@ -124,16 +143,68 @@ class CachedTokens extends TokenCache
 
             return $token;
         } catch (Throwable $exception) {
+            $stored = $this->usable($refused);
+
+            // another process's exchange went through where this one's was refused
+            if ($stored !== null && $stored->token() !== $usable?->token()) {
+                return $stored;
+            }
+
             if ($usable !== null) {
-                $this->quietly(fn (): bool => $this->cache->put($this->key.':retry', true, self::RETRY_SECONDS));
+                $this->mark(':retry', self::RETRY_SECONDS);
+            }
+
+            if ($refused !== null && $exception instanceof OAuthException && ! in_array($exception->statusCode, [0, 429], true) && $exception->statusCode < 500) {
+                $this->mark($this->refusal($refused), self::RETRY_SECONDS);
             }
 
             throw $exception;
         } finally {
             if ($lock !== null && $locked) {
+                $this->quietly(fn (): bool => $this->cache->forget($this->key.':exchanging'));
                 $this->quietly(fn (): bool => $lock->release());
             }
         }
+    }
+
+    /**
+     * The kept token while it's still sent: not in its last 30 seconds, nor the one the API just refused.
+     */
+    private function usable(?AccessToken $refused): ?AccessToken
+    {
+        $kept = $this->kept();
+
+        return $kept !== null && ! $this->expiring($kept[0]) && $kept[0]->token() !== $refused?->token() ? $kept[0] : null;
+    }
+
+    /**
+     * Whether this process has the lock, waited for when it has no token to go on with: a few seconds, and longer only
+     * while the store shows the exchange that holds it.
+     */
+    private function locked(Lock $lock, bool $wait): bool
+    {
+        $block = fn (int $seconds): bool => $this->quietly(fn (): mixed => $lock->block($seconds)) === true;
+
+        return $this->quietly(fn (): mixed => $lock->get()) === true
+            || ($wait && ($block(self::WAIT_SECONDS) || ($this->marked(':exchanging') && $block(self::EXCHANGE_SECONDS - self::WAIT_SECONDS))));
+    }
+
+    /**
+     * The mark of a token whose replacement was refused, never the token itself.
+     */
+    private function refusal(AccessToken $refused): string
+    {
+        return ':refused:'.hash('sha256', $refused->token());
+    }
+
+    private function mark(string $name, int $seconds): void
+    {
+        $this->quietly(fn (): bool => $this->cache->put($this->key.$name, true, $seconds));
+    }
+
+    private function marked(string $name): bool
+    {
+        return $this->quietly(fn (): bool => $this->cache->has($this->key.$name)) === true;
     }
 
     /**

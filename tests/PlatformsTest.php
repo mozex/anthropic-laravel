@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Anthropic\Exceptions\InvalidArgumentException as PlatformArgumentException;
+use Anthropic\Laravel\AnthropicManager;
 use Anthropic\Laravel\Facades\Anthropic;
 use Anthropic\Responses\Messages\CreateResponse;
 use Anthropic\Responses\Models\ListResponse;
@@ -208,6 +209,15 @@ test('a platform connection takes no top-level workspace or fallback models', fu
     Anthropic::forgetConnection('google');
 
     expect(fn () => Anthropic::connection('google')->messages()->create(platformCall()))->toThrow(PlatformArgumentException::class, 'Pass Claude Models on Google Cloud a workspace ID');
+});
+
+test('a platform connection takes no top-level credential of any kind', function () {
+    config(['anthropic.profile' => 'ci', 'anthropic.federation' => ['rule_id' => 'fdrl_', 'organization_id' => '00000000-0000-0000-0000-000000000000', 'identity_token' => 'eyJhbGciOiJSUzI1NiIs']]);
+
+    // a connection without a key of its own, which would already leave the others out
+    $config = app(AnthropicManager::class)->getInstanceConfig('google');
+
+    expect(array_intersect_key($config, array_flip(['api_key', 'auth_token', 'profile', 'federation'])))->toBe([]);
 });
 
 test('a top-level driver is ignored: the default and a connection without its own stay first-party', function () {

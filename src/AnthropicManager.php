@@ -406,7 +406,7 @@ class AnthropicManager extends MultipleInstanceManager
      *
      * @param  array<array-key, mixed>  $config
      */
-    protected function createFoundryDriver(array $config): ClientContract
+    protected function createFoundryDriver(#[SensitiveParameter] array $config): ClientContract
     {
         return $this->platformClient($config, fn (): Platform => new Foundry(
             apiKey: self::configString($config, 'api_key'),
@@ -424,7 +424,7 @@ class AnthropicManager extends MultipleInstanceManager
      *
      * @param  array<array-key, mixed>  $config
      */
-    protected function createAwsDriver(array $config): ClientContract
+    protected function createAwsDriver(#[SensitiveParameter] array $config): ClientContract
     {
         return $this->platformClient($config, fn (): Platform => new Aws(
             apiKey: self::configString($config, 'api_key'),
@@ -444,7 +444,7 @@ class AnthropicManager extends MultipleInstanceManager
      *
      * @param  array<array-key, mixed>  $config
      */
-    protected function createBedrockMantleDriver(array $config): ClientContract
+    protected function createBedrockMantleDriver(#[SensitiveParameter] array $config): ClientContract
     {
         return $this->platformClient($config, fn (): Platform => new BedrockMantle(
             apiKey: self::configString($config, 'api_key'),
@@ -463,7 +463,7 @@ class AnthropicManager extends MultipleInstanceManager
      *
      * @param  array<array-key, mixed>  $config
      */
-    protected function createBedrockDriver(array $config): ClientContract
+    protected function createBedrockDriver(#[SensitiveParameter] array $config): ClientContract
     {
         return $this->platformClient($config, fn (): Platform => new Bedrock(
             apiKey: self::configString($config, 'api_key'),
@@ -482,7 +482,7 @@ class AnthropicManager extends MultipleInstanceManager
      *
      * @param  array<array-key, mixed>  $config
      */
-    protected function createGoogleCloudDriver(array $config): ClientContract
+    protected function createGoogleCloudDriver(#[SensitiveParameter] array $config): ClientContract
     {
         return $this->platformClient($config, fn (): Platform => new GoogleCloud(
             project: self::configString($config, 'project'),
@@ -499,7 +499,7 @@ class AnthropicManager extends MultipleInstanceManager
      *
      * @param  array<array-key, mixed>  $config
      */
-    protected function createVertexDriver(array $config): ClientContract
+    protected function createVertexDriver(#[SensitiveParameter] array $config): ClientContract
     {
         return $this->platformClient($config, fn (): Platform => new Vertex(
             region: self::configString($config, 'region'),
@@ -514,7 +514,7 @@ class AnthropicManager extends MultipleInstanceManager
      *
      * @param  array<array-key, mixed>  $config
      */
-    public static function isPlatform(array $config): bool
+    public static function isPlatform(#[SensitiveParameter] array $config): bool
     {
         return self::platformDriver($config) !== null;
     }
@@ -527,7 +527,7 @@ class AnthropicManager extends MultipleInstanceManager
      *
      * @param  array<array-key, mixed>  $config
      */
-    public static function platformDriver(array $config): ?string
+    public static function platformDriver(#[SensitiveParameter] array $config): ?string
     {
         if (! is_string($config['driver'] ?? null)) {
             return null;
@@ -553,7 +553,7 @@ class AnthropicManager extends MultipleInstanceManager
      * @param  array<array-key, mixed>  $config
      * @param  Closure(): Platform  $build
      */
-    private function platformClient(array $config, Closure $build): ClientContract
+    private function platformClient(#[SensitiveParameter] array $config, Closure $build): ClientContract
     {
         $name = is_string($config['name'] ?? null) ? $config['name'] : self::DEFAULT;
 
@@ -582,7 +582,7 @@ class AnthropicManager extends MultipleInstanceManager
      * @param  array<array-key, mixed>  $config
      * @return (Closure(): string)|null
      */
-    private function tokenProvider(array $config): ?Closure
+    private function tokenProvider(#[SensitiveParameter] array $config): ?Closure
     {
         $provider = $config['token_provider'] ?? null;
         $provider = is_string($provider) ? trim($provider) : $provider;
@@ -626,7 +626,7 @@ class AnthropicManager extends MultipleInstanceManager
      *
      * @param  array<array-key, mixed>  $config
      */
-    public static function platformHasCredential(array $config): bool
+    public static function platformHasCredential(#[SensitiveParameter] array $config): bool
     {
         // a blank string reads as unset, as the drivers read it; any other value is the build's to judge
         $filled = fn (string $key): bool => is_string($config[$key] ?? null) ? trim($config[$key]) !== '' : ($config[$key] ?? null) !== null;
@@ -642,7 +642,7 @@ class AnthropicManager extends MultipleInstanceManager
     /**
      * @param  array<array-key, mixed>  $config
      */
-    private static function configString(array $config, string $key): ?string
+    private static function configString(#[SensitiveParameter] array $config, string $key): ?string
     {
         return is_string($config[$key] ?? null) && trim($config[$key]) !== '' ? trim($config[$key]) : null;
     }

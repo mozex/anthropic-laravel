@@ -6,6 +6,8 @@ use Anthropic\Client;
 use Anthropic\Contracts\ClientContract;
 use Anthropic\Laravel\AnthropicManager;
 use Anthropic\Laravel\AnthropicServiceProvider;
+use Anthropic\Laravel\ClientBuilder;
+use Anthropic\Laravel\Commands\DoctorCommand;
 use Anthropic\Laravel\Connection;
 use Anthropic\Laravel\Events\RequestSending;
 use Anthropic\Laravel\Exceptions\ApiKeyIsMissing;
@@ -191,15 +193,37 @@ test('a config error keeps the keys out of the trace', function (array $config, 
     expect($exception->getMessage())->toContain($message)
         // the arguments were kept, so the check below has something to look at
         ->and(array_filter($args))->not->toBe([])
-        ->and(traceHolds($args, ['sk-ant-default', 'sk-ant-support', 'sk-ant-tenant']))->toBeFalse();
+        ->and(traceHolds($args, ['sk-ant-default', 'sk-ant-support', 'sk-ant-tenant', 'platform-secret']))->toBeFalse();
 })->with([
     'the default connection' => [['anthropic.max_retries' => 'many'], fn () => app(ClientContract::class), 'max_retries'],
     'a named connection' => [['anthropic.connections.support.max_retries' => 'many'], fn () => Anthropic::connection('support'), 'max_retries'],
     'a tenant key' => [['anthropic.max_retries' => 'many'], fn () => Anthropic::withApiKey('sk-ant-tenant'), 'max_retries'],
     'a request option' => [[], fn () => Anthropic::withOptions(['headers' => ['x-api-key' => 'sk-ant-tenant'], 'max_retries' => 'two']), 'max_retries'],
     'client middleware that isn\'t callable' => [['anthropic.middleware' => [5]], fn () => app(ClientContract::class), 'anthropic.middleware'],
+    // a value of the wrong type beside the platform's credential: read as none, or refused as the client is built
+    'a Foundry connection' => [['anthropic.connections.cloud' => ['driver' => 'foundry', 'api_key' => 'platform-secret', 'resource' => ['example-resource']]], fn () => Anthropic::connection('cloud'), 'Pass Foundry a resource or a base URL'],
+    'a Claude Platform on AWS connection' => [['anthropic.connections.cloud' => ['driver' => 'aws', 'api_key' => 'platform-secret', 'workspace_id' => ['wrkspc_01AbCdEf23GhIj'], 'region' => 'us-west-2']], fn () => Anthropic::connection('cloud'), 'Pass Claude Platform on AWS the workspace ID'],
+    'a Claude in Amazon Bedrock connection' => [['anthropic.connections.cloud' => ['driver' => 'bedrock-mantle', 'api_key' => 'platform-secret', 'region' => ['us-west-2']]], fn () => Anthropic::connection('cloud'), 'Pass Claude in Amazon Bedrock its region'],
+    'an InvokeModel connection' => [['anthropic.connections.cloud' => ['driver' => 'bedrock', 'api_key' => 'platform-secret', 'max_retries' => 'many']], fn () => Anthropic::connection('cloud'), 'max_retries'],
+    'a Google Cloud connection' => [['anthropic.connections.cloud' => ['driver' => 'google-cloud', 'api_key' => 'platform-secret', 'project' => 'my-project-id', 'token_provider' => ['platform-secret']]], fn () => Anthropic::connection('cloud'), 'token_provider is an invokable class name'],
+    'a Vertex connection' => [['anthropic.connections.cloud' => ['driver' => 'vertex', 'api_key' => 'platform-secret', 'region' => 'global', 'project' => 'MY_PROJECT_ID', 'token_provider' => ['platform-secret']]], fn () => Anthropic::connection('cloud'), 'token_provider is an invokable class name'],
+    'half a federation block' => [['anthropic.connections.cloud' => ['federation' => ['identity_token' => 'platform-secret']]], fn () => Anthropic::connection('cloud'), 'block lacks rule_id'],
     'Guzzle middleware that isn\'t callable' => [['anthropic.http.middleware' => [5]], fn () => app(ClientContract::class), 'anthropic.http.middleware'],
 ]);
+
+test('every method that takes a connection\'s settings keeps them out of a trace', function (string $class) {
+    $configs = [];
+
+    foreach ((new ReflectionClass($class))->getMethods() as $method) {
+        foreach ($method->getParameters() as $parameter) {
+            if ($method->getDeclaringClass()->getName() === $class && $parameter->getName() === 'config' && (string) $parameter->getType() === 'array') {
+                $configs[$method->getName()] = $parameter->getAttributes(SensitiveParameter::class) !== [];
+            }
+        }
+    }
+
+    expect($configs)->not->toBe([])->and(array_keys($configs, false, true))->toBe([]);
+})->with([AnthropicManager::class, ClientBuilder::class, DoctorCommand::class]);
 
 test('the organization, enterprise and compliance clients use their own keys, compliance as a bearer token', function () {
     config(['anthropic.admin_key' => 'sk-ant-admin01-key', 'anthropic.enterprise_key' => 'sk-ant-enterprise', 'anthropic.compliance_key' => 'sk-ant-compliance']);

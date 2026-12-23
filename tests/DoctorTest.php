@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-use Anthropic\Laravel\Commands\DoctorCommand;
 use Anthropic\Responses\Models\ListResponse;
 use Anthropic\Responses\Models\RetrieveResponse;
 use Illuminate\Support\Facades\Facade;
@@ -257,8 +256,28 @@ test('about says a missing credential is missing', function () {
         ->assertSuccessful();
 });
 
-test('the doctor keeps the config it checks out of a trace', function (string $method) {
-    $config = array_values(array_filter((new ReflectionMethod(DoctorCommand::class, $method))->getParameters(), fn (ReflectionParameter $parameter): bool => $parameter->getName() === 'config'));
+test('the longest call counts the client\'s backoff between any number of attempts', function (int $retries, string $longest) {
+    config(['anthropic.max_retries' => $retries, 'anthropic.request_timeout' => 1]);
 
-    expect($config[0]->getAttributes(SensitiveParameter::class))->not->toBeEmpty();
-})->with(['client', 'timeouts', 'fallbackModels']);
+    $this->artisan('anthropic:doctor', ['--offline' => true])->expectsOutputToContain($longest)->run();
+})->with([
+    // 0.5, 1, 2, 4, 8 and 8 seconds, beside a second for each attempt
+    'one' => [1, '2.5s (2 attempts of 1s, with the waits between them)'],
+    'four' => [4, '12.5s (5 attempts of 1s, with the waits between them)'],
+    'six' => [6, '30.5s (7 attempts of 1s, with the waits between them)'],
+    // a list of its delays would take all the memory there is, and range() no more than 1,073,741,824
+    'two billion' => [2_000_000_000, '2000000001 attempts of 1s'],
+]);
+
+test('half a federation block says what it lacks', function (?string $connection) {
+    $half = ['rule_id' => 'fdrl_', 'identity_token' => 'eyJhbGciOiJSUzI1NiIs'];
+    // laravel/ai's key doesn't stand in for it
+    config(['anthropic.api_key' => null, 'ai.providers.anthropic.key' => 'sk-ant-laravel-ai', ...($connection === null ? ['anthropic.federation' => $half] : ['anthropic.connections.ci' => ['federation' => $half]])]);
+    Http::fake();
+
+    $this->artisan('anthropic:doctor', $connection === null ? [] : ['--connection' => $connection])
+        ->expectsOutputToContain('[federation] block lacks organization_id')
+        ->assertFailed();
+
+    Http::assertNothingSent();
+})->with(['the default connection' => null, 'a named one' => 'ci']);

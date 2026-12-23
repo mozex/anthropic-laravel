@@ -179,8 +179,8 @@ class ThrottlesAnthropic
     }
 
     /**
-     * No answer, or one a retry may change: a 429, 529, 5xx, 409 or 408, from the API or from the token endpoint OAuth
-     * credentials exchange at.
+     * No answer, or one a retry may change: a 429, 529, 5xx, 409 or 408 from the API, and no answer, a 429 or a 5xx from
+     * the token endpoint OAuth credentials exchange at.
      */
     private static function retryable(Throwable $e): bool
     {

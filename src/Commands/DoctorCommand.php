@@ -107,10 +107,12 @@ class DoctorCommand extends Command
         $hasCredential = $platform !== null ? AnthropicManager::platformHasCredential($config) : ClientBuilder::hasCredential($settings);
 
         if (! $hasCredential) {
+            $missing = ClientBuilder::missingFederation($settings);
             $message = match (true) {
                 $platform === 'foundry' => "The Anthropic [{$name}] connection has no credential for its platform: set its api_key, auth_token or token_provider.",
                 in_array($platform, ['google-cloud', 'vertex'], true) => "The Anthropic [{$name}] connection has no credential for its platform: set its token_provider, or `composer require google/auth` for the application default credentials.",
                 $platform !== null => "The Anthropic [{$name}] connection has no credential for its platform: set its api_key, or `composer require aws/aws-sdk-php` to sign with AWS credentials.",
+                $missing !== [] => ApiKeyIsMissing::forFederation($name, $missing)->getMessage(),
                 $name === AnthropicManager::DEFAULT => ApiKeyIsMissing::create()->getMessage(),
                 default => ApiKeyIsMissing::forConnection($name)->getMessage(),
             };
@@ -164,7 +166,7 @@ class DoctorCommand extends Command
      *
      * @param  array<array-key, mixed>  $config
      */
-    private function platformCredential(string $driver, array $config): string
+    private function platformCredential(string $driver, #[SensitiveParameter] array $config): string
     {
         // the keys this driver reads, in the order it takes them
         $keys = match ($driver) {
@@ -189,7 +191,7 @@ class DoctorCommand extends Command
      *
      * @param  array<array-key, mixed>  $config
      */
-    private function api(ClientContract $client, array $config): bool
+    private function api(ClientContract $client, #[SensitiveParameter] array $config): bool
     {
         $driver = AnthropicManager::platformDriver($config) ?? '';
 
@@ -237,8 +239,8 @@ class DoctorCommand extends Command
 
         $retries = is_numeric($config['max_retries'] ?? null) ? max(0, (int) $config['max_retries']) : 0;
         $models = 1 + count(ClientBuilder::fallbackModels($config));
-        // The client's backoff, without the API's own retry-after, which has no cap.
-        $backoff = array_sum(array_map(fn (int $retry): float => min(0.5 * 2 ** $retry, 8.0), $retries > 0 ? range(0, $retries - 1) : []));
+        // The client's backoff, without the API's own retry-after, which has no cap: 0.5, 1, 2 and 4 seconds, then 8 each.
+        $backoff = $retries <= 4 ? 0.5 * (2 ** $retries - 1) : 7.5 + 8 * ($retries - 4);
         $longest = $timeout * ($retries + 1) * $models + $backoff * $models;
         $parts = array_filter([$retries > 0 ? ($retries + 1).' attempts' : null, $models > 1 ? "{$models} models" : null]);
         $detail = $this->seconds($longest);

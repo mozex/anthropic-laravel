@@ -9,13 +9,17 @@ use Anthropic\Webhooks\Webhook;
 use Anthropic\Webhooks\WebhookEvent;
 use Closure;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Log;
 use RuntimeException;
 use Symfony\Component\HttpFoundation\Response;
+use Throwable;
 
 /**
  * Lets a webhook delivery through only when its signature matches one of the `anthropic.webhooks.signing_key` secrets
  * (several, comma-separated or a list: each endpoint has its own, and a replaced secret stops working at once),
- * answering 400 otherwise, and puts its `WebhookEvent` on the request (`$request->attributes->get(WebhookEvent::class)`).
+ * answering 400 otherwise with a warning in the log, and puts its `WebhookEvent` on the request
+ * (`$request->attributes->get(WebhookEvent::class)`).
  * A signed body that isn't an event is reported and acknowledged: a retry would read no better, and an endpoint that
  * keeps failing is disabled, with every other event it takes.
  * It reads the raw body, since the signature covers its exact bytes.
@@ -24,7 +28,11 @@ class VerifyWebhookSignature
 {
     public function handle(Request $request, Closure $next): Response
     {
-        if (! self::verified($request)) {
+        $refusal = self::refusal($request);
+
+        if ($refusal !== null) {
+            self::logRefusal($refusal);
+
             return new Response('Invalid webhook delivery.', 400);
         }
 
@@ -42,21 +50,41 @@ class VerifyWebhookSignature
     }
 
     /**
-     * Whether one of the configured secrets signed the delivery.
+     * Why no configured secret verifies the delivery, or null when one does. Headers that are missing or a time out of the
+     * tolerance fail every secret alike, so the last one's reason is each one's.
      */
-    private static function verified(Request $request): bool
+    private static function refusal(Request $request): ?string
     {
+        $refusal = null;
+
         foreach (self::webhooks() as $webhook) {
             try {
                 $webhook->verify($request->getContent(), $request->headers->all());
 
-                return true;
-            } catch (WebhookException) {
+                return null;
+            } catch (WebhookException $exception) {
                 // another endpoint's secret, or no endpoint's
+                $refusal = $exception->getMessage();
             }
         }
 
-        return false;
+        return $refusal;
+    }
+
+    /**
+     * A clock that drifted or a secret that was replaced refuses every delivery until the endpoint is disabled, so the
+     * reason is logged: nothing the sender wrote, and each reason at most once a minute, since anyone can post here and a
+     * forged delivery mustn't hide another reason. A cache or a log that fails never changes the answer.
+     */
+    private static function logRefusal(string $refusal): void
+    {
+        try {
+            if (Cache::add('anthropic:webhook-refused:'.md5($refusal), true, 60)) {
+                Log::warning("An Anthropic webhook delivery was refused: {$refusal} If Anthropic sent it, check anthropic.webhooks.signing_key and this server's clock: an endpoint that keeps refusing is disabled.");
+            }
+        } catch (Throwable) {
+            // the 400 still goes
+        }
     }
 
     /**

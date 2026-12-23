@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Anthropic\Exceptions\BadRequestException;
 use Anthropic\Laravel\Facades\Anthropic;
 use Anthropic\Laravel\Resources\Skills as LaravelSkills;
 use Anthropic\Resources\Skills;
@@ -157,6 +158,53 @@ test('anthropic:skills:push reads a disk\'s directory with --disk', function () 
 
     expect(sentSkillFiles(Skills::class)[0]->filename)->toBe('financial_skill/SKILL.md')
         ->and((string) sentSkillFiles(Skills::class)[0]->stream)->toContain('name: financial-skill');
+});
+
+test('anthropic:skills:push pushes a version from a disk, on the connection named', function () {
+    Storage::fake('skills');
+    Storage::disk('skills')->put('financial_skill/SKILL.md', "---\nname: financial-skill\ndescription: Docs example skill.\n---\n");
+    // another skill whose directory starts the same
+    Storage::disk('skills')->put('financial_skill_old/SKILL.md', 'old');
+    config(['anthropic.connections.tools' => ['api_key' => 'sk-ant-tools']]);
+    Anthropic::fake([SkillVersionResponse::fake()]);
+
+    $this->artisan('anthropic:skills:push', ['path' => 'financial_skill', '--disk' => 'skills', '--skill' => 'skill_01JAbcdefghijklmnopqrstuvw', '--connection' => 'tools'])
+        ->expectsOutputToContain('Pushed version id of [name]')
+        ->assertSuccessful();
+
+    expect(array_map(fn (Upload $upload): string => $upload->filename, sentSkillFiles(SkillVersions::class)))->toBe(['financial_skill/SKILL.md']);
+    Anthropic::assertSentOn('tools', SkillVersions::class);
+});
+
+test('a skill leaves out a directory whose name starts the same, and a disk that stops halfway throws', function () {
+    Anthropic::fake([SkillResponse::fake()]);
+    $disk = Mockery::mock(FilesystemAdapter::class);
+    // composed: a disk that lists by prefix, as S3 does
+    $disk->shouldReceive('allFiles')->with('financial_skill')->andReturn(['financial_skill/SKILL.md', 'financial_skill_old/SKILL.md']);
+    // a socket that ends its read with nothing, before the end of the file
+    [$local, $remote] = stream_socket_pair(PHP_OS_FAMILY === 'Windows' ? STREAM_PF_INET : STREAM_PF_UNIX, STREAM_SOCK_STREAM, 0);
+    stream_set_timeout($local, 0, 1000);
+    fwrite($remote, '---');
+    $disk->shouldReceive('readStream')->with('financial_skill/SKILL.md')->andReturn($local);
+    Storage::set('s3', $disk);
+
+    Anthropic::skills()->createFromDisk('s3', 'financial_skill');
+    $files = sentSkillFiles(Skills::class);
+
+    expect(array_map(fn (Upload $upload): string => $upload->filename, $files))->toBe(['financial_skill/SKILL.md'])
+        ->and(fn () => (string) $files[0]->stream->getContents())->toThrow(RuntimeException::class, 'The [s3] disk stopped sending [financial_skill/SKILL.md] before its end.');
+
+    fclose($remote);
+});
+
+test('anthropic:skills:push shows the API\'s error', function () {
+    Storage::fake('skills');
+    Storage::disk('skills')->put('financial_skill/SKILL.md', "---\nname: financial-skill\ndescription: Docs example skill.\n---\n");
+    Anthropic::fake([BadRequestException::fake(['message' => 'files: SKILL.md is not valid'])]);
+
+    $this->artisan('anthropic:skills:push', ['path' => 'financial_skill', '--disk' => 'skills'])
+        ->expectsOutputToContain('files: SKILL.md is not valid')
+        ->assertFailed();
 });
 
 test('anthropic:skills:push sends nothing for a blank argument or a directory without a SKILL.md at its top', function (array $arguments, string $message) {

@@ -12,8 +12,10 @@ use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Foundation\Http\Middleware\VerifyCsrfToken;
 use Illuminate\Http\Request;
 use Illuminate\Routing\RouteCollection;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Exceptions;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Route;
 use Tests\TestCase;
 
@@ -97,6 +99,46 @@ test('a delivery signed with another key, for another body or too long ago gets 
     'too long ago' => [fn (string $body) => (new Webhook('whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw'))->headers($body, timestamp: time() - 301)],
     'no signature' => [fn (string $body) => []],
 ]);
+
+test('a refused delivery is logged with its reason, once a minute for each, and nothing the sender wrote', function () {
+    Log::spy();
+    $body = json_encode(enforcementWebhook(), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
+    $webhook = new Webhook('whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw');
+    $post = fn (array $headers) => $this->call('POST', 'anthropic/webhooks', [], [], [], $this->transformHeadersToServerVars(['Content-Type' => 'application/json', ...$headers]), $body)->assertStatus(400);
+
+    // anyone's posts, then a real delivery this server's clock makes too old
+    $post(['webhook-id' => 'forged-id']);
+    $post(['webhook-id' => 'forged-id']);
+    $post($webhook->headers($body, timestamp: time() - 600));
+    $post($webhook->headers($body, timestamp: time() - 700));
+
+    Log::shouldHaveReceived('warning')->twice();
+    Log::shouldHaveReceived('warning')->withArgs(fn (string $message, array $context = []): bool => str_contains($message, 'was refused: A webhook delivery carries the webhook-id') && ! str_contains($message, 'forged-id') && $context === [])->once();
+    Log::shouldHaveReceived('warning')->withArgs(fn (string $message): bool => str_contains($message, 'too old') && str_contains($message, "this server's clock"))->once();
+
+    $this->travel(61)->seconds();
+    $post(['webhook-id' => 'forged-id']);
+
+    Log::shouldHaveReceived('warning')->times(3);
+});
+
+test('a cache or a log that fails leaves the answer a 400', function (Closure $break) {
+    $break();
+
+    $this->call('POST', 'anthropic/webhooks', [], [], [], ['CONTENT_TYPE' => 'application/json'], '{}')->assertStatus(400);
+})->with([
+    'the cache' => [fn () => Cache::shouldReceive('add')->once()->andThrow(new RuntimeException('Connection refused'))],
+    'the log' => [fn () => Log::shouldReceive('warning')->once()->andThrow(new RuntimeException('Disk full'))],
+]);
+
+test('the route takes another path and name', function () {
+    app('router')->setRoutes(new RouteCollection);
+    Route::anthropicWebhooks('hooks/claude', 'hooks.claude');
+    Route::getRoutes()->refreshNameLookups();
+
+    expect(Route::getRoutes()->getByName('hooks.claude')?->uri())->toBe('hooks/claude')
+        ->and(Route::has('anthropic.webhooks'))->toBeFalse();
+});
 
 test('each endpoint\'s secret verifies its own deliveries, several in the key comma-separated or as a list', function () {
     Event::fake([WebhookReceived::class]);

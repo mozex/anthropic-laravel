@@ -103,7 +103,7 @@ class ClientBuilder
      * @param  array<array-key, mixed>  $config
      * @return array<array-key, mixed>
      */
-    public static function withLaravelAi(array $config): array
+    public static function withLaravelAi(#[SensitiveParameter] array $config): array
     {
         // half a federation block is a mistake to name, never a reason to take another key
         if (self::hasCredential($config) || self::missingFederation($config) !== []) {
@@ -125,7 +125,7 @@ class ClientBuilder
      *
      * @param  array<array-key, mixed>  $config
      */
-    public static function requestTimeout(array $config): float
+    public static function requestTimeout(#[SensitiveParameter] array $config): float
     {
         return is_numeric($config['request_timeout'] ?? null) ? (float) $config['request_timeout'] : 30.0;
     }
@@ -136,7 +136,7 @@ class ClientBuilder
      * @param  array<array-key, mixed>  $config
      * @return list<string>
      */
-    public static function fallbackModels(array $config): array
+    public static function fallbackModels(#[SensitiveParameter] array $config): array
     {
         $models = $config['fallback_models'] ?? [];
 
@@ -157,7 +157,7 @@ class ClientBuilder
      *
      * @param  array<array-key, mixed>  $config
      */
-    public static function hasCredential(array $config): bool
+    public static function hasCredential(#[SensitiveParameter] array $config): bool
     {
         return self::credentialKind($config) !== null;
     }
@@ -166,13 +166,14 @@ class ClientBuilder
      * The OAuth credentials the settings name: the `profile` (from `profile_directory`, else the client's own
      * places), else workload identity federation with the rule, the organization and an identity token (the service
      * account when it's set); null without either. A named profile that's missing throws, and so does half a federation
-     * block. A federation token is kept in the app's cache, so every request, job and worker shares it, and is scoped
-     * to its workspace when it's minted, so no workspace goes as the header; a login profile's token is in the
-     * credentials file every process reads already, and its workspace, else the connection's, goes as the header.
+     * block. A federation token is kept in the app's cache (the store `token_store` names, else the default one), so every
+     * request, job and worker shares it, and is scoped to its workspace when it's minted, so no workspace goes as the
+     * header; a login profile's token is in the credentials file every process reads already, and its workspace, else the
+     * connection's, goes as the header.
      *
      * @param  array<array-key, mixed>  $config
      */
-    private static function credentials(Container $app, array $config, string $connection): ?Credentials
+    private static function credentials(Container $app, #[SensitiveParameter] array $config, string $connection): ?Credentials
     {
         $profile = self::nonBlankString($config['profile'] ?? null);
         $federation = self::federation($config);
@@ -214,7 +215,7 @@ class ClientBuilder
         // beside a profile, whose token never takes it
         $key = 'anthropic:token:'.hash('sha256', (string) json_encode([$profile, self::nonBlankString($config['profile_directory'] ?? null), $federation === null ? null : [...$federation, 'identity_token' => hash('sha256', (string) $federation['identity_token'])], $profile === null ? $workspace : null]));
 
-        return Credentials::token(new CachedTokens($provider, $app->make(CacheFactory::class)->store(), fn (): Encrypter => $app->make(Encrypter::class), $key), $credentials->headers(), $credentials->baseUrl());
+        return Credentials::token(new CachedTokens($provider, $app->make(CacheFactory::class)->store(self::nonBlankString($config['token_store'] ?? null)), fn (): Encrypter => $app->make(Encrypter::class), $key), $credentials->headers(), $credentials->baseUrl());
     }
 
     /**
@@ -223,7 +224,7 @@ class ClientBuilder
      *
      * @param  array<array-key, mixed>  $config
      */
-    private static function exchangeClient(Container $app, array $config): ClientInterface
+    private static function exchangeClient(Container $app, #[SensitiveParameter] array $config): ClientInterface
     {
         if ($app->bound(self::EXCHANGE_HTTP_CLIENT)) {
             $client = $app->make(self::EXCHANGE_HTTP_CLIENT);
@@ -248,7 +249,7 @@ class ClientBuilder
      *
      * @param  array<array-key, mixed>  $config
      */
-    public static function credentialKind(array $config): ?string
+    public static function credentialKind(#[SensitiveParameter] array $config): ?string
     {
         return match (true) {
             self::nonBlankString($config['api_key'] ?? null) !== null => 'API key',
@@ -265,7 +266,7 @@ class ClientBuilder
      * @param  array<array-key, mixed>  $config
      * @return list<string>
      */
-    public static function missingFederation(array $config): array
+    public static function missingFederation(#[SensitiveParameter] array $config): array
     {
         $federation = is_array($config['federation'] ?? null) ? $config['federation'] : [];
         $set = array_filter(['rule_id', 'organization_id', 'service_account_id', 'identity_token_file', 'identity_token'], fn (string $key): bool => self::nonBlankString($federation[$key] ?? null) !== null);
@@ -289,7 +290,7 @@ class ClientBuilder
      * @param  array<array-key, mixed>  $config
      * @return array{rule_id: string, organization_id: string, service_account_id: ?string, identity_token_file: ?string, identity_token: ?string}|null
      */
-    private static function federation(array $config): ?array
+    private static function federation(#[SensitiveParameter] array $config): ?array
     {
         $federation = is_array($config['federation'] ?? null) ? $config['federation'] : [];
         $rule = self::nonBlankString($federation['rule_id'] ?? null);
@@ -349,7 +350,7 @@ class ClientBuilder
      *
      * @param  array<array-key, mixed>  $config
      */
-    private static function streamUsage(Container $app, array $config, string $connection): RecordsStreamUsage
+    private static function streamUsage(Container $app, #[SensitiveParameter] array $config, string $connection): RecordsStreamUsage
     {
         return new RecordsStreamUsage(
             static fn (): ?Dispatcher => $app->bound(Dispatcher::class) ? $app->make(Dispatcher::class) : null,
