@@ -54,7 +54,7 @@ This release requires `mozex/anthropic-php` 1.17. Read its [upgrade notes](https
 
 **Likelihood Of Impact: Low**
 
-`Anthropic::messages()->structured()` sends the same request again when the reply stops with `schema_enforcement_failed` (new on models later than Claude 5.5), out of its `retries`, and resumes a turn Claude paused for a server tool, up to five times. Each is a billed call. A paused turn used to throw at once.
+`Anthropic::messages()->structured()` sends the request again, unchanged, when the reply stops with `schema_enforcement_failed` (new on models later than Claude 5.5), out of its `retries`, and resumes a turn Claude paused for a server tool, up to five times. Each is a billed call. A paused turn used to throw at once.
 
 ### The Messages Resource Gains thread() And toolRunner()
 

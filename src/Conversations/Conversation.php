@@ -141,8 +141,8 @@ class Conversation extends Model
     }
 
     /**
-     * Sends a turn as a stream, stored when the stream ends (with what arrived, when it ends early); the conversation
-     * stays locked until then.
+     * Sends a turn as a stream, stored when the stream ends (with what arrived, when it ends early, unless an output format
+     * or a strict tool holds the reply to a schema: then only the messages sent); the conversation stays locked until then.
      *
      * @param  array<array-key, mixed>|string|null  $message
      * @param  array<string, mixed>  $parameters
@@ -155,8 +155,9 @@ class Conversation extends Model
     /**
      * Runs the tool runner over the conversation until a reply makes no call, and stores every turn: `$message` first,
      * when given. A run that fails partway keeps the turns it finished, without a reply whose calls went unanswered;
-     * run it again without a message to go on, as after a reply that never matched its schema (`schema_enforcement_failed`).
-     * A run Claude refuses is taken back whole, as `send()` takes a refused message back. The tools' definitions stay with the conversation, their handlers don't.
+     * run it again without a message to go on. A reply that never matched its schema (`schema_enforcement_failed`) isn't
+     * kept: run again without a message when the run got another reply before it, else with its message again, which was
+     * taken back. A run Claude refuses is taken back whole, as `send()` takes a refused message back. The tools' definitions stay with the conversation, their handlers don't.
      *
      * @param  list<class-string|object|array<array-key, mixed>>  $tools
      * @param  array<array-key, mixed>|string|null  $message

@@ -311,7 +311,7 @@ test('a reply that never matched the schema gets the same request again, up to t
         ->and($fake->sent(Messages::class))->toHaveCount(5);
 });
 
-test('a paused turn goes on in its container, and a schema that then fails starts the turn over', function () {
+test('a paused turn goes on in its container, and a schema that then fails gets the same request again', function () {
     // composed: the pause_turn page's flow in the default fake's envelope, with the code execution page's container ID
     $paused = fn (): CreateResponse => CreateResponse::fake(['content' => [Blocks::text('Let me search.')], 'stop_reason' => 'pause_turn', 'container' => ['id' => 'container_011CRrLVTn2mHGgrjvFXRUvj', 'expires_at' => '2025-08-14T20:20:42.574Z']]);
     $fake = Anthropic::fake([$paused(), CreateResponse::fake(['content' => [], 'stop_reason' => 'schema_enforcement_failed']), structuredReply()]);
@@ -322,7 +322,21 @@ test('a paused turn goes on in its container, and a schema that then fails start
 
     expect($second['messages'])->toBe([...$first['messages'], ['role' => 'assistant', 'content' => [Blocks::text('Let me search.')]]])
         ->and($second['container'])->toBe('container_011CRrLVTn2mHGgrjvFXRUvj')
-        ->and(json_encode($third))->toBe(json_encode($first));
+        // what the paused reply searched for isn't searched, and billed, again
+        ->and(json_encode($third))->toBe(json_encode($second));
+});
+
+test('a schema that fails after a correction gets the correction again', function () {
+    // composed: the page's reply without a required property, then none, then whole
+    $fake = Anthropic::fake([structuredReply('{"name": "John Smith"}'), CreateResponse::fake(['content' => [], 'stop_reason' => 'schema_enforcement_failed']), structuredReply()]);
+
+    expect(Anthropic::messages()->structured(structuredRequest(), StructuredContact::class, retries: 2)->email)->toBe('john@example.com');
+
+    $sent = array_map(fn ($request): string => (string) json_encode($request->args()[0]), $fake->sent(Messages::class));
+
+    expect($sent)->toHaveCount(3)
+        ->and($sent[1])->toContain('Answer again, fixing these.')
+        ->and($sent[2])->toBe($sent[1]);
 });
 
 test('a turn that never stops pausing throws after five', function () {

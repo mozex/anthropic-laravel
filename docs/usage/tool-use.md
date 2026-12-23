@@ -246,9 +246,8 @@ $response = Anthropic::messages()->create([
 ]);
 
 // Execute the tool (your code)
-$weather = app(WeatherService::class)->get(
-    $response->content[1]->input['location']
-);
+$toolUse = collect($response->content)->firstWhere('type', 'tool_use');
+$weather = app(WeatherService::class)->get($toolUse->input['location']);
 
 // Second request with the result
 $followUp = Anthropic::messages()->create([
@@ -263,7 +262,7 @@ $followUp = Anthropic::messages()->create([
             'content' => [
                 [
                     'type' => 'tool_result',
-                    'tool_use_id' => $response->content[1]->id,
+                    'tool_use_id' => $toolUse->id,
                     'content' => json_encode($weather),
                 ],
             ],

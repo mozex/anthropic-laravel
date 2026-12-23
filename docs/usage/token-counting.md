@@ -30,6 +30,8 @@ Same parameters as `create()`, but it doesn't generate a response. You can inclu
 $parameters = [
     'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
+    'betas' => ['thinking-binding-controls-2026-08-01'],
+    'thinking' => ['type' => 'adaptive', 'block_binding' => ['prefix_mismatch_behavior' => 'drop_block']],
     'system' => 'You are a support assistant.',
     'messages' => $conversation->messages->map->toClaude()->all(),
 ];
@@ -41,7 +43,7 @@ $response = Anthropic::messages()->create(
 
 `trimToFit()` only cuts before a user turn that answers no tool call, so tool calls keep their results, and it keeps the system prompt and the tools (a `role: system` message among the dropped turns goes with them). When even the last turn is over the limit, it throws `Anthropic\Exceptions\InvalidArgumentException`. The limit counts input only; a model's own is `maxInputTokens` on `Anthropic::models()->retrieve($model)`.
 
-A conversation with thinking blocks also needs `'thinking' => [..., 'block_binding' => ['prefix_mismatch_behavior' => 'drop_block']]` and the `thinking-binding-controls-2026-08-01` beta, or models from Claude 5.1 on can reject the kept turns' thinking with a 400 (Opus 5.6 and Sonnet 5.6 always do). Server tools, the MCP connector and `url` or `file` sources can't be counted, so the count throws for those. The [PHP docs](https://mozex.dev/docs/anthropic-php/v1/usage/token-counting#trimming-a-conversation-to-fit) have the details.
+`block_binding`, with its beta, is for the thinking blocks in the kept turns. They were written with the dropped turns in view, and models from Claude 5.1 on can reject them with a 400. Opus 5.6 and Sonnet 5.6 always do, and they think in every turn whether or not you set `thinking`. With `drop_block` the API leaves those blocks out instead. Server tools, the MCP connector and `url` or `file` sources can't be counted, so the count throws for those. The [PHP docs](https://mozex.dev/docs/anthropic-php/v1/usage/token-counting#trimming-a-conversation-to-fit) have the details.
 
 ## Validating a prompt's length
 

@@ -138,7 +138,7 @@ $response = Anthropic::messages()->create([
     ],
 ]);
 
-echo $response->content[0]->text; // Hello! How can I assist you today?
+echo collect($response->content)->firstWhere('type', 'text')?->text; // Hello! How can I assist you today?
 ```
 
 ### Streaming

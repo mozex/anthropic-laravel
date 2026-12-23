@@ -164,30 +164,27 @@ class Messages implements MessagesContract
         $outputConfig = is_array($parameters['output_config'] ?? null) ? $parameters['output_config'] : [];
         $parameters['output_config'] = [...$outputConfig, 'format' => Schema::format($schema)];
 
-        $turn = $request = $parameters;
         $pauses = 0;
 
         while (true) {
-            $response = $this->create($request);
+            $response = $this->create($parameters);
 
             try {
                 return $this->parsed($response, $schema);
             } catch (StructuredOutputException $e) {
                 $messages = [
-                    ...(is_array($request['messages'] ?? null) ? $request['messages'] : []),
+                    ...(is_array($parameters['messages'] ?? null) ? $parameters['messages'] : []),
                     ['role' => 'assistant', 'content' => $response->toArray()['content']],
                 ];
 
                 if ($e->reason === 'pause_turn' && $pauses++ < 5) {
-                    $request = MessageThread::withContainerOf([...$request, 'messages' => $messages], $response);
+                    $parameters = MessageThread::withContainerOf([...$parameters, 'messages' => $messages], $response);
 
                     continue;
                 }
 
+                // the reply alone is discarded, so the request that got it goes again as it was
                 if ($e->reason === 'schema_enforcement_failed' && $retries-- > 0) {
-                    // the whole turn again: the reply is discarded, with the paused ones that led to it
-                    $request = $turn;
-
                     continue;
                 }
 
@@ -198,7 +195,7 @@ class Messages implements MessagesContract
 
                 $retries--;
                 $messages[] = ['role' => 'user', 'content' => "Your reply doesn't match the schema:\n- ".implode("\n- ", $e->errors)."\nAnswer again, fixing these."];
-                $turn = $request = [...$request, 'messages' => $messages];
+                $parameters['messages'] = $messages;
             }
         }
     }

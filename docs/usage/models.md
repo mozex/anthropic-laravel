@@ -15,7 +15,7 @@ $response = Anthropic::models()->list();
 foreach ($response->data as $model) {
     $model->id;             // 'claude-sonnet-5-6'
     $model->displayName;    // 'Claude Sonnet 5.6'
-    $model->createdAt;      // '2026-09-28T00:00:00Z'
+    $model->createdAt;      // '2026-12-21T00:00:00Z'
     $model->maxInputTokens; // 1000000
     $model->maxTokens;      // 128000
 }
@@ -83,7 +83,7 @@ $response = Anthropic::models()->retrieve('claude-sonnet-5-6');
 
 $response->id;             // 'claude-sonnet-5-6'
 $response->displayName;    // 'Claude Sonnet 5.6'
-$response->createdAt;      // '2026-09-28T00:00:00Z'
+$response->createdAt;      // '2026-12-21T00:00:00Z'
 $response->maxInputTokens; // 1000000
 $response->maxTokens;      // 128000
 ```

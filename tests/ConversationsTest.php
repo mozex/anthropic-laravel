@@ -356,9 +356,24 @@ test('a run whose reply never matched its schema keeps the turns it finished, an
         ->and($conversation->messages()->count())->toBe(4);
 })->with([Conversation::REPLAY, Conversation::THREAD]);
 
-test('a turn whose first reply never matched its schema stores nothing of it, so the caller sends its message again', function (string $mode, Closure $turn) {
+test('a run paused by a server tool keeps the paused reply when the next one never matched its schema, and goes on without a message', function (string $mode) {
+    // composed: the pause_turn page's flow, its search finished, in the default fake's envelope
+    $paused = CreateResponse::fake(['id' => 'msg_011CgZT9wyRuVTS1vFiVBniU', 'stop_reason' => 'pause_turn', 'content' => [Blocks::serverToolUse(), Blocks::webSearchToolResult()]]);
     $failed = CreateResponse::fake(['id' => 'msg_011CgZT9zeQfqX2AGTJXoTEF', 'stop_reason' => 'schema_enforcement_failed', 'content' => []]);
-    Anthropic::fake([conversationAnswer('msg_01XFDUDYJgAACzvnptvVoYEL'), $failed, conversationAnswer()]);
+    $tools = [Anthropic::tool(fn (): string => '12:00', name: 'get_time')];
+    Anthropic::fake([$paused, $failed, conversationAnswer()]);
+    $conversation = Conversation::start([...conversationParameters(), 'tools' => $tools], mode: $mode);
+
+    expect($conversation->runTools($tools, 'What is new?')->stop_reason)->toBe('schema_enforcement_failed')
+        ->and($conversation->messages()->pluck('role')->all())->toBe(['user', 'assistant'])
+        ->and(Conversation::query()->findOrFail($conversation->id)->runTools($tools)->stop_reason)->toBe('end_turn')
+        ->and(array_column(conversationRequests()[2]['messages'], 'role'))->toBe(['user', 'assistant']);
+})->with([Conversation::REPLAY, Conversation::THREAD]);
+
+test('a turn whose first reply never matched its schema stores nothing of it, so the caller sends its message again', function (string $mode, Closure $turn, bool $streamed) {
+    $scripted = fn (CreateResponse $reply): CreateResponse|StreamResponse => $streamed ? CreateStreamedResponse::fake($reply) : $reply;
+    $failed = CreateResponse::fake(['id' => 'msg_011CgZT9zeQfqX2AGTJXoTEF', 'stop_reason' => 'schema_enforcement_failed', 'content' => []]);
+    Anthropic::fake([conversationAnswer('msg_01XFDUDYJgAACzvnptvVoYEL'), $scripted($failed), $scripted(conversationAnswer())]);
     $tools = [Anthropic::tool(fn (): string => '12:00', name: 'get_time')];
     $conversation = Conversation::start([...conversationParameters(), 'tools' => $tools], mode: $mode);
     $conversation->send('Hello');
@@ -372,8 +387,9 @@ test('a turn whose first reply never matched its schema stores nothing of it, so
     expect(array_column($requests[2]['messages'], 'role'))->toBe(['user', 'assistant', 'user'])
         ->and($conversation->messages()->count())->toBe(4);
 })->with([Conversation::REPLAY, Conversation::THREAD])->with([
-    'send()' => [fn (Conversation $conversation, array $tools) => $conversation->send('And again')],
-    'runTools()' => [fn (Conversation $conversation, array $tools) => $conversation->runTools($tools, 'And again')],
+    'send()' => [fn (Conversation $conversation, array $tools) => $conversation->send('And again'), false],
+    'stream()' => [fn (Conversation $conversation, array $tools) => $conversation->stream('And again')->finalMessage(), true],
+    'runTools()' => [fn (Conversation $conversation, array $tools) => $conversation->runTools($tools, 'And again'), false],
 ]);
 
 test('a call nothing answered never keeps a conversation from going on', function (Closure $turn, CreateResponse|StreamResponse $reply) {

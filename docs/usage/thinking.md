@@ -72,7 +72,7 @@ The default level differs per model (`medium` on Opus 5.6 and Sonnet 5.6, `high`
 
 The Fable and Mythos models, Opus 5.6, Opus 5.5 and Sonnet 5.6 can't turn thinking off. Sonnet 5.5 takes `'thinking' => ['type' => 'between_tools']` in place of `disabled`, at effort `high` or below.
 
-Opus 4.5, Sonnet 4.5 and Haiku 4.5 use a fixed token budget instead of adaptive thinking. The budget is deprecated on Opus 4.6 and Sonnet 4.6, and Claude 4.7 and later models return a 400 for it:
+Opus 4.5 and Haiku 4.5 use a fixed token budget instead of adaptive thinking. The budget is deprecated on Opus 4.6 and Sonnet 4.6, and Claude 4.7 and later models return a 400 for it:
 
 ```php
 $response = Anthropic::messages()->create([

@@ -64,7 +64,7 @@ $response = Anthropic::messages()->create([
     ],
 ]);
 
-echo $response->content[0]->text; // Hello! How can I assist you today?
+echo collect($response->content)->firstWhere('type', 'text')?->text; // Hello! How can I assist you today?
 ```
 
 The response is a typed, readonly object with properties for the message ID, model, content blocks, token usage, and stop reason:

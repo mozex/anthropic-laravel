@@ -58,7 +58,7 @@ Only a credential is required: the API key, an auth token in its place, or [OAut
 ```env
 ANTHROPIC_API_KEY=sk-ant-...
 ANTHROPIC_REQUEST_TIMEOUT=30
-ANTHROPIC_BETA=context-management-2025-06-27,interleaved-thinking-2025-05-14
+ANTHROPIC_BETA=context-management-2025-06-27,thinking-binding-controls-2026-08-01
 ```
 
 | Variable | Default | Purpose |
@@ -344,7 +344,7 @@ Anthropic ships new capabilities behind beta feature flags first. You opt in by 
 Set `ANTHROPIC_BETA` in `.env` as a comma-separated list. The service provider picks it up and applies it to the underlying client as a default header:
 
 ```env
-ANTHROPIC_BETA=context-management-2025-06-27,interleaved-thinking-2025-05-14
+ANTHROPIC_BETA=context-management-2025-06-27,thinking-binding-controls-2026-08-01
 ```
 
 That's equivalent to replacing the config entry with a plain PHP array if you prefer keeping betas in version control rather than env:
@@ -353,7 +353,7 @@ That's equivalent to replacing the config entry with a plain PHP array if you pr
 // config/anthropic.php
 'beta' => [
     'context-management-2025-06-27',
-    'interleaved-thinking-2025-05-14',
+    'thinking-binding-controls-2026-08-01',
 ],
 ```
 
@@ -372,7 +372,7 @@ $response = Anthropic::messages()->create([
     'messages' => [
         ['role' => 'user', 'content' => 'Hello!'],
     ],
-    'betas' => ['interleaved-thinking-2025-05-14'],
+    'betas' => ['thinking-binding-controls-2026-08-01'],
 ]);
 ```
 
@@ -380,7 +380,7 @@ This is what you want when one piece of code needs a beta the rest of your app d
 
 ### Combining both
 
-Global and per-request stack. If your config has `context-management-2025-06-27` and a specific call passes `betas: ['interleaved-thinking-2025-05-14']`, that one request sends both values, de-duplicated.
+Global and per-request stack. If your config has `context-management-2025-06-27` and a specific call passes `betas: ['thinking-binding-controls-2026-08-01']`, that one request sends both values, de-duplicated.
 
 A typical pattern: keep stable betas your team has adopted in config, opt into experimental ones per call.
 
@@ -393,9 +393,9 @@ Anthropic::messages()->create([
     'model' => 'claude-opus-5-6',
     'max_tokens' => 1024,
     'messages' => [...],
-    'betas' => ['interleaved-thinking-2025-05-14'],
+    'betas' => ['thinking-binding-controls-2026-08-01'],
 ]);
-// Sends: anthropic-beta: context-management-2025-06-27,interleaved-thinking-2025-05-14
+// Sends: anthropic-beta: context-management-2025-06-27,thinking-binding-controls-2026-08-01
 ```
 
 Some resources require a specific beta header to work at all. The SDK auto-injects those for you, so you never have to type the version string for the resource you're already calling. Config and per-request betas merge with the auto-injected value.
