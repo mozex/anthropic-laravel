@@ -38,7 +38,7 @@
         "php": "^8.2.0",
         "guzzlehttp/guzzle": "^7.9.3|^8.0.0",
         "laravel/framework": "^12.69|^13.30",
-        "mozex/anthropic-php": "^1.18.0"
+        "mozex/anthropic-php": "^1.19.0"
     },
     "require-dev": {
         "larastan/larastan": "^3.0",
