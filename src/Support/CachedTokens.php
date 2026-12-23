@@ -33,11 +33,6 @@ use Throwable;
 class CachedTokens extends TokenCache
 {
     /**
-     * How long one process's exchange holds the others off at most: longer than the exchange client's timeout.
-     */
-    private const LOCK_SECONDS = 30;
-
-    /**
      * How long a process without a token waits for the lock, which another's exchange holds for well under a second. A
      * store that fails without throwing looks the same as a lock that's taken, so every process waits this long there.
      */
@@ -55,7 +50,8 @@ class CachedTokens extends TokenCache
 
     /**
      * @param  Closure(): Encrypter  $encrypter  resolved on first use, so a client builds in an app without a key
-     * @param  int  $exchangeSeconds  the longest an exchange takes, after which one still shown as running has died
+     * @param  int  $exchangeSeconds  how long one process's exchange holds the others off at most: longer than one takes, so
+     *                                a process that still has the lock by then has died
      */
     public function __construct(
         TokenProviderContract $provider,
@@ -143,8 +139,9 @@ class CachedTokens extends TokenCache
             // or its failure: asking again, each process that waited would wait for the next one's too
             $failed = $waited ? $this->quietly(fn (): mixed => $this->cache->get($this->key.':failed')) : null;
 
-            if (is_int($failed)) {
-                throw new OAuthException($failed, "The token exchange this request waited for, another process's, failed with status {$failed}.");
+            // Redis gives a number back as text
+            if (is_numeric($failed)) {
+                throw new OAuthException((int) $failed, "The token exchange this request waited for, another process's, failed with status {$failed}.");
             }
 
             return $this->exchange($usable, $refused, $locked ? $lock : null);
@@ -163,7 +160,9 @@ class CachedTokens extends TokenCache
     private function exchange(?AccessToken $usable, ?AccessToken $refused, ?Lock $lock): AccessToken
     {
         if ($lock !== null) {
-            $this->mark(':exchanging', $this->exchangeSeconds, $lock->owner());
+            // a little longer than the lock: the processes waiting for one that died take it one at a time, where without the
+            // mark each would leave the wait and exchange beside the others
+            $this->mark(':exchanging', $this->exchangeSeconds + 2, $lock->owner());
         }
 
         try {
@@ -279,7 +278,7 @@ class CachedTokens extends TokenCache
     {
         $store = $this->encrypter() === null ? null : $this->quietly($this->cache->getStore(...));
 
-        return $store instanceof LockProvider ? $this->quietly(fn (): Lock => $store->lock($this->key.':refresh', self::LOCK_SECONDS)) : null;
+        return $store instanceof LockProvider ? $this->quietly(fn (): Lock => $store->lock($this->key.':refresh', $this->exchangeSeconds)) : null;
     }
 
     private function encrypter(): ?Encrypter

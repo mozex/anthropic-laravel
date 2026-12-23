@@ -47,9 +47,14 @@ class ClientBuilder
     public const EXCHANGE_HTTP_CLIENT = 'anthropic.credentials.http_client';
 
     /**
-     * The longest an exchange may take, short of the 30 seconds one process's exchange holds the others off.
+     * The longest an exchange may take: one process's holds the others off for a second more.
      */
     private const EXCHANGE_TIMEOUT = 20.0;
+
+    /**
+     * How long an exchange through a client the app bound holds the others off, its timeout being the app's.
+     */
+    private const BOUND_CLIENT_SECONDS = 30;
 
     /**
      * @param  array<array-key, mixed>  $config
@@ -215,7 +220,7 @@ class ClientBuilder
         // beside a profile, whose token never takes it
         $key = 'anthropic:token:'.hash('sha256', (string) json_encode([$profile, self::nonBlankString($config['profile_directory'] ?? null), $federation === null ? null : [...$federation, 'identity_token' => hash('sha256', (string) $federation['identity_token'])], $profile === null ? $workspace : null]));
 
-        return Credentials::token(new CachedTokens($provider, $app->make(CacheFactory::class)->store(self::nonBlankString($config['token_store'] ?? null)), fn (): Encrypter => $app->make(Encrypter::class), $key, (int) ceil(self::exchangeTimeout($config)) + 1), $credentials->headers(), $credentials->baseUrl());
+        return Credentials::token(new CachedTokens($provider, $app->make(CacheFactory::class)->store(self::nonBlankString($config['token_store'] ?? null)), fn (): Encrypter => $app->make(Encrypter::class), $key, $app->bound(self::EXCHANGE_HTTP_CLIENT) ? self::BOUND_CLIENT_SECONDS : (int) ceil(self::exchangeTimeout($config)) + 1), $credentials->headers(), $credentials->baseUrl());
     }
 
     /**

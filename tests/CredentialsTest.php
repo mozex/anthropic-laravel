@@ -528,8 +528,18 @@ function anotherExchange(float $seconds, Closure $then): void
     });
 }
 
-test('the processes that waited for an exchange share its failure, and the next one asks again', function (int $status) {
+test('the processes that waited for an exchange share its failure, and the next one asks again', function (int $status, bool $text) {
     Sleep::fake(syncWithCarbon: true);
+    // Redis keeps a number as text and gives it back so
+    $text && Cache::extend('array', fn () => Cache::repository(new class extends ArrayStore
+    {
+        public function get($key): mixed
+        {
+            $value = parent::get($key);
+
+            return is_int($value) ? (string) $value : $value;
+        }
+    }));
     $failing = new class($status) implements TokenProviderContract
     {
         public function __construct(private readonly int $status) {}
@@ -549,7 +559,7 @@ test('the processes that waited for an exchange share its failure, and the next 
         ->and($ours->calls)->toBe(0)
         // one that needn't wait tries for itself
         ->and(storedTokens($ours)->fetchToken()->token())->toBe('sk-ant-oat01-1');
-})->with(['no answer' => 0, 'refused' => 401, 'to try later' => 503]);
+})->with(['no answer' => 0, 'refused' => 401, 'to try later' => 503])->with(['a store that keeps types' => false, 'one that keeps text' => true]);
 
 test('a token stored while a process waits ends its wait, whoever holds the lock', function () {
     Sleep::fake(syncWithCarbon: true);
@@ -564,30 +574,40 @@ test('a token stored while a process waits ends its wait, whoever holds the lock
         ->and($started->diffInSeconds(now()))->toBeLessThan(5);
 });
 
-test('an exchange shows itself for as long as it can take, and leaves another one\'s mark alone', function () {
+test('an exchange holds the others off for as long as it can take', function (?int $timeout, int $seconds) {
     $exchanges = [];
-    bindExchange($exchanges);
-    config(['anthropic.request_timeout' => 5]);
-    $shown = [];
-    Event::listen(KeyWritten::class, function (KeyWritten $event) use (&$shown): void {
-        str_ends_with($event->key, ':exchanging') && $shown[] = $event->seconds;
-    });
-    Http::fake(['*' => Http::response(CreateResponse::fake()->toArray())]);
-    Anthropic::messages()->create(credentialsCall());
+    // a client of the app's own, whose timeout only the app knows
+    $timeout === null && bindExchange($exchanges);
+    config(['anthropic.request_timeout' => $timeout]);
+    $tokens = (new ReflectionMethod(ClientBuilder::class, 'credentials'))->invoke(null, app(), config('anthropic'), 'default')->provider();
 
-    // one that outlasted its lock, the next process exchanging by then
-    $late = new class implements TokenProviderContract
+    expect($tokens)->toBeInstanceOf(CachedTokens::class)
+        ->and((new ReflectionProperty(CachedTokens::class, 'exchangeSeconds'))->getValue($tokens))->toBe($seconds);
+})->with(['a short timeout' => [5, 6], 'a long one' => [600, 21], 'a client the app bound' => [null, 30]]);
+
+test('the lock of an exchange that died ends before its mark, and a late one leaves the next one\'s mark alone', function () {
+    // the processes waiting then take the lock one at a time
+    $died = new class implements TokenProviderContract
     {
+        /**
+         * @var list<bool>
+         */
+        public array $seen = [];
+
         public function fetchToken(): AccessToken
         {
-            Cache::store('array')->put('anthropic:token:test:exchanging', 'the next process', 30);
+            $store = Cache::store('array');
+            $this->seen = [$store->lock('anthropic:token:test:refresh', 30)->get()];
+            test()->travel(22)->seconds();
+            array_push($this->seen, $store->has('anthropic:token:test:exchanging'), $store->lock('anthropic:token:test:refresh', 30)->get());
+            $store->put('anthropic:token:test:exchanging', 'the next process', 30);
 
             return new AccessToken('sk-ant-oat01-late', time() + 600);
         }
     };
-    storedTokens($late)->fetchToken();
+    storedTokens($died)->fetchToken();
 
-    expect($shown[0])->toBe(6)
+    expect($died->seen)->toBe([false, true, true])
         ->and(Cache::store('array')->get('anthropic:token:test:exchanging'))->toBe('the next process');
 });
 
