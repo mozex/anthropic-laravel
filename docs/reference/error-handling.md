@@ -45,6 +45,27 @@ Each status throws its own subclass of `ErrorException` (all in `Anthropic\Excep
 
 A status without its own class, such as 405, throws a plain `ErrorException`. An error in the middle of a stream throws the class for its error type, even though its status is 200. `$e->getRequestId()` returns the failed request's ID for support, and `$e->getErrorDetails()` returns the error's `details`.
 
+### Error codes
+
+Some errors carry a code that tells causes of the same type apart. Branch on it rather than on the message:
+
+```php
+use Anthropic\Exceptions\ErrorException;
+use Illuminate\Validation\ValidationException;
+
+try {
+    $response = Anthropic::messages()->create([...]);
+} catch (ErrorException $e) {
+    throw match ($e->getErrorCode()) {
+        'image_dimensions_too_large' => ValidationException::withMessages(['photo' => 'This photo is too large.']),
+        'media_download_failed' => ValidationException::withMessages(['photo' => "We couldn't open this photo."]),
+        default => $e,
+    };
+}
+```
+
+`enforced_spend_limit_reached` is the monthly spend cap, which `ThrottlesAnthropic` below handles for a job. Most errors have no code, so keep the default. The [error page in the PHP docs](https://mozex.dev/docs/anthropic-php/v1/reference/error-handling#error-codes) lists the ones worth an arm.
+
 ## Rate limit errors
 
 HTTP 429 responses throw `RateLimitException`, a subclass of `ErrorException`. Catch it first if you want to handle rate limits specifically:

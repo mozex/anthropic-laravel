@@ -4,14 +4,17 @@ declare(strict_types=1);
 
 use Anthropic\Contracts\ClientContract;
 use Anthropic\Exceptions\ConnectionException;
+use Anthropic\Exceptions\PermissionDeniedException;
 use Anthropic\Exceptions\RateLimitException;
 use Anthropic\Laravel\Events\RateLimited;
 use Anthropic\Laravel\Events\RequestFailed;
 use Anthropic\Laravel\Events\RequestSending;
 use Anthropic\Laravel\Events\ResponseReceived;
+use Anthropic\Laravel\Events\UsageRecorded;
 use Anthropic\Laravel\Facades\Anthropic;
 use Anthropic\Responses\Files\FileResponse;
 use Anthropic\Responses\Messages\CreateResponse;
+use Anthropic\Responses\Models\ListResponse as ModelsListResponse;
 use GuzzleHttp\Psr7\Utils;
 use Illuminate\Http\Client\Events\ConnectionFailed as LaravelConnectionFailed;
 use Illuminate\Http\Client\Events\RequestSending as LaravelRequestSending;
@@ -190,6 +193,54 @@ test('a connection failure dispatches Laravel\'s ConnectionFailed with laravel_e
     expect($recorded)->toHaveCount(1);
 });
 
+test('a failure\'s message keeps no query or user info of the URL it names, in any event', function () {
+    // composed: a gateway that takes its key in the query, and cURL's own message, which ends with the URL
+    config(['anthropic.http.laravel_client' => false, 'anthropic.http.laravel_events' => true, 'anthropic.base_url' => 'http://gw-user:gw-password@127.0.0.1:9', 'anthropic.request_timeout' => 2]);
+    $recorded = eventsRecorded([RequestFailed::class, LaravelConnectionFailed::class]);
+
+    expect(fn () => Anthropic::withOptions(['query' => ['gateway_key' => 'gw-secret']])->models()->list())->toThrow(ConnectionException::class);
+
+    [$failed, $laravel] = $recorded->getArrayCopy();
+
+    foreach ([$failed->message, $laravel->exception->getMessage()] as $message) {
+        expect($message)->toContain('http://127.0.0.1:9/v1/models')
+            ->and($message)->not->toContain('gw-');
+    }
+
+    // the exception behind it holds the request as sent, key and all
+    expect($laravel->exception->getPrevious())->toBeNull();
+});
+
+test('a usage report is no billed message, though its path ends the same way', function () {
+    // composed: a page with a usage of its own, which no report has today
+    Http::fake(['api.anthropic.com/*' => Http::response(['data' => [], 'has_more' => false, 'next_page' => null, 'usage' => ['input_tokens' => 10, 'output_tokens' => 20]])]);
+    config(['anthropic.admin_key' => 'sk-ant-admin01-test']);
+    $recorded = eventsRecorded([UsageRecorded::class]);
+
+    Anthropic::organization()->usageReport()->retrieveMessages(['starting_at' => '2026-12-01T00:00:00Z']);
+
+    expect($recorded)->toHaveCount(0);
+});
+
+test('a cloud platform\'s own error reaches RequestFailed with its message and its request ID', function () {
+    // composed: the shape AWS's own layer refuses a request with
+    Http::fake(['api.anthropic.com/*' => Http::response(['Message' => 'User is not authorized to perform: bedrock:InvokeModel'], 403, ['x-amzn-requestid' => '0a1b2c3d-4e5f-6789-abcd-ef0123456789'])]);
+    $recorded = eventsRecorded([RequestFailed::class]);
+
+    expect(fn () => Anthropic::messages()->create(eventsRequest()))->toThrow(PermissionDeniedException::class, 'User is not authorized');
+
+    expect($recorded[0]->message)->toBe('User is not authorized to perform: bedrock:InvokeModel')
+        ->and($recorded[0]->requestId)->toBe('0a1b2c3d-4e5f-6789-abcd-ef0123456789');
+});
+
+test('Http::assertSent() reads the parameters of a GET as the request\'s data', function () {
+    Http::fake(['api.anthropic.com/*' => Http::response(ModelsListResponse::fake()->toArray())]);
+
+    Anthropic::models()->list(['limit' => 1, 'lifecycle' => ['active', 'deprecated']]);
+
+    Http::assertSent(fn (LaravelRequest $request): bool => $request['limit'] === '1' && $request->data()['lifecycle'] === ['active', 'deprecated']);
+});
+
 test('nothing is dispatched to a fake', function () {
     Anthropic::fake([CreateResponse::fake()]);
     $recorded = eventsRecorded([RequestSending::class, ResponseReceived::class]);
@@ -317,11 +368,14 @@ test('an Event::fake() set after the client was built sees the events', function
 test('a cookie a gateway sets never reaches an event', function () {
     // composed: a gateway's cookie on the answer
     Http::fake(['api.anthropic.com/*' => Http::response(eventsMessage(), 200, ['Set-Cookie' => 'session=gw-secret'])]);
-    $recorded = eventsRecorded([ResponseReceived::class]);
+    config(['anthropic.http.laravel_events' => true]);
+    $recorded = eventsRecorded([ResponseReceived::class, LaravelResponseReceived::class]);
 
     Anthropic::messages()->create(eventsRequest());
 
-    expect(array_change_key_case($recorded[0]->headers))->not->toHaveKey('set-cookie');
+    expect(array_change_key_case($recorded[0]->headers))->not->toHaveKey('set-cookie')
+        ->and($recorded[1]->response->header('Set-Cookie'))->toBe('')
+        ->and($recorded[1]->response->json('id'))->toBe(eventsMessage()['id']);
 });
 
 test('a stray request still pairs Laravel\'s RequestSending, and fails as a transport error', function () {

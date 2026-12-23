@@ -56,6 +56,18 @@ This release requires `mozex/anthropic-php` 1.17. Read its [upgrade notes](https
 
 `Anthropic::messages()->structured()` sends the request again, unchanged, when the reply stops with `schema_enforcement_failed` (new on models later than Claude 5.5), out of its `retries`, and resumes a turn Claude paused for a server tool, up to five times. Each is a billed call. A paused turn used to throw at once.
 
+### Events Leave Out More Of What Could Hold A Secret
+
+**Likelihood Of Impact: Low**
+
+The message of `RequestFailed` and of Laravel's `ConnectionFailed` has the URL without its query and user info, where a gateway key may ride. The `ConnectionException` that `ConnectionFailed` carries no longer has a previous exception, which held the request as sent, and Laravel's `ResponseReceived` has no `Set-Cookie`. The exception your own code catches is unchanged.
+
+### ThrottlesAnthropic Releases A Job Whose Stream Went Silent
+
+**Likelihood Of Impact: Low**
+
+A stream that sends nothing for twice the request timeout throws a `TimeoutException`, so `ThrottlesAnthropic` releases the job as it does for any request without an answer. It used to throw a `RuntimeException`, which counted against `$maxExceptions`.
+
 ### The Messages Resource Gains thread() And toolRunner()
 
 **Likelihood Of Impact: Low**

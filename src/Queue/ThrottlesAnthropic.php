@@ -131,7 +131,7 @@ class ThrottlesAnthropic
         // A sync or direct run can't be released or failed for later: the error goes to its caller.
         $final = self::final($job);
 
-        if ($e instanceof RateLimitException && ($e->getErrorDetails()['error_code'] ?? null) === 'enforced_spend_limit_reached') {
+        if ($e instanceof RateLimitException && $e->getErrorCode() === 'enforced_spend_limit_reached') {
             try {
                 app(Dispatcher::class)->dispatch(new SpendCapReached($this->key, $job::class, $e->getRequestId(), $e->getErrorMessage()));
             } catch (Throwable $listener) {

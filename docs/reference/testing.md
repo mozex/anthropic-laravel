@@ -118,6 +118,8 @@ Anthropic::connection('support')->messages()->create([...]);
 $fake->assertSentOn('support', Messages::class);
 ```
 
+Every other assertion counts the calls of all connections, on a connection too: `Anthropic::connection('support')->assertSent(Messages::class)` passes on a call the default connection made.
+
 ## Assertions
 
 ### assertSent
@@ -342,7 +344,7 @@ test('it summarizes an article', function () {
 
 It rebuilds the default connection from your config with the recorder as its innermost middleware, so your events, listeners and fallback models run on the recorded answers as they would on live ones. The first run needs `ANTHROPIC_API_KEY`; commit the cassette, and CI replays it. Pass `record: true` to record again. A cassette keeps each answer's body and the headers the client reads, never your key or your prompts.
 
-Only the default connection is recorded: the facade's calls and an injected `ClientContract`. A named `Anthropic::connection('support')`, `withApiKey()` and `organization()` still reach the API, so fake those with `Anthropic::fake()`, and a recorded test asserts on what your code returned, since the fake's `assertSent()` isn't there. Give each test, and each dataset row, its own cassette: a replay checks each request's method and path, not its body. See the [PHP docs](https://mozex.dev/docs/anthropic-php/v1/reference/testing#record-and-replay) for what a cassette holds.
+Only the default connection is recorded: the facade's calls and an injected `ClientContract`. A named `Anthropic::connection('support')`, `withApiKey()` and `organization()` still reach the API, and you can't fake them in the same test: `Anthropic::record()` and `Anthropic::fake()` replace each other, the last one called winning. Test code that uses one of those with `Anthropic::fake()`. A recorded test asserts on what your code returned, since the fake's `assertSent()` isn't there. Give each test, and each dataset row, its own cassette: a replay checks each request's method and path, not its body. See the [PHP docs](https://mozex.dev/docs/anthropic-php/v1/reference/testing#record-and-replay) for what a cassette holds.
 
 ## Adding responses dynamically
 

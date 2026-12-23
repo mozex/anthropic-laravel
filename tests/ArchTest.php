@@ -43,6 +43,8 @@ arch('middleware')
     ->expect('Anthropic\Laravel\Middleware')
     ->toOnlyUse([
         'Anthropic\Exceptions\ConnectionException',
+        // an answer's request ID
+        'Anthropic\Exceptions\ErrorException',
         'Anthropic\Exceptions\TimeoutException',
         'Anthropic\Laravel\Events',
         'Http\Discovery\Psr17Factory',

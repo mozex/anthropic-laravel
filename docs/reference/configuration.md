@@ -174,7 +174,15 @@ Event::listen(function (ResponseReceived $event) {
 });
 ```
 
-A retried request dispatches its events once per attempt, and so does each fallback attempt. A streamed answer's `ResponseReceived` has no body or usage, since its events are still to be read, and only JSON bodies are decoded, never an upload. A failure without an answer has the `errorType` `connection_error`, `client_timeout_error` or `transport_error`. A listener on these events that throws fails the call, even one that already went through, so keep listeners small or queued. A `UsageRecorded` listener that throws on a call or a stream is reported instead. `Anthropic::fake()` sends nothing, so it dispatches nothing; `Event::fake()` sees the events whenever it's set.
+A retried request dispatches its events once per attempt, and so does each fallback attempt. A streamed answer's `ResponseReceived` has no body or usage, since its events are still to be read, and only JSON bodies are decoded, never an upload. A failure without an answer has the `errorType` `connection_error`, `client_timeout_error` or `transport_error`. A listener on these events that throws fails the call, even one that already went through, so keep listeners small. Don't put `ShouldQueue` on one for `RequestSending` or `ResponseReceived`: the whole event is serialized, bodies included, and a prompt with a PDF in it is over what a queue takes (1 MiB on SQS, 64 KiB on Beanstalkd by default), so the dispatch throws and the call fails with it. Dispatch a job that holds only the fields you need instead:
+
+```php
+Event::listen(function (ResponseReceived $event) {
+    StoreClaudeUsage::dispatch($event->meta['request-id'] ?? null, $event->usage);
+});
+```
+
+A `UsageRecorded` listener that throws on a call or a stream is reported instead. `Anthropic::fake()` sends nothing, so it dispatches nothing; `Event::fake()` sees the events whenever it's set.
 
 ## Laravel's HTTP client and Telescope
 
@@ -185,7 +193,7 @@ ANTHROPIC_HTTP_LARAVEL_CLIENT=true
 ANTHROPIC_HTTP_LARAVEL_EVENTS=true
 ```
 
-With `laravel_client` on, `Http::fake()` answers the requests, `Http::assertSent()` sees them and `Http::preventStrayRequests()` applies, whenever they're set; an app's own catch-all `Http::fake()` then catches them too. With `laravel_events` on, each attempt also dispatches Laravel's `RequestSending`, then `ResponseReceived` or `ConnectionFailed`, always as a pair, which Telescope and Sentry record as outgoing requests; the credential headers are taken out and the credentials in a body masked first. A streamed answer gets them too, as with Laravel's own client, so a listener that reads its body drains the stream.
+With `laravel_client` on, `Http::fake()` answers the requests, `Http::assertSent()` sees them and `Http::preventStrayRequests()` applies, whenever they're set; an app's own catch-all `Http::fake()` then catches them too. In `Http::assertSent()`, `$request['model']` reads a JSON body and `$request['limit']` a list's parameters. An upload's parts aren't parsed, so `hasFile()` is always false: check `$request->isMultipart()` and `$request->body()`. With `laravel_events` on, each attempt also dispatches Laravel's `RequestSending`, then `ResponseReceived` or `ConnectionFailed`, always as a pair, which Telescope and Sentry record as outgoing requests; the credential headers are taken out and the credentials in a body masked first. A streamed answer gets them too, as with Laravel's own client, so a listener that reads its body drains the stream.
 
 Telescope can also record the calls itself, tagged so you can filter them. With `ANTHROPIC_HTTP_TELESCOPE=true`, each attempt becomes a client request entry tagged `anthropic`, `model:claude-opus-5-6` and `req:req_018EeWyXxfu5pfWkrYcMdjWG`. Credentials are taken out or masked, in the answer too, and Telescope's own `hideRequestHeaders()` and hidden parameters apply. Turn on this or `laravel_events`, not both, or every call shows up twice. Telescope stores the bodies, so your prompts land in its database. The options of Telescope's own client request watcher, such as `ignore_hosts`, don't apply to these entries.
 
@@ -442,14 +450,44 @@ use GuzzleHttp\Client as Guzzle;
 public function register(): void
 {
     $this->app->extend(ClientContract::class, fn () => Anthropic::factory()
-        ->withApiKey(config('anthropic.api_key'))
-        ->withApiVersion((string) config('anthropic.api_version'))
-        ->withHttpHeader('anthropic-beta', implode(',', config('anthropic.beta', [])))
-        ->withHttpClient(new Guzzle(['timeout' => 120, 'connect_timeout' => 5]))
+        ->withConfig([
+            'api_key' => config('anthropic.api_key'),
+            'auth_token' => config('anthropic.auth_token'), // used only without a key
+            'workspace_id' => config('anthropic.workspace_id'),
+            'api_version' => config('anthropic.api_version'),
+            'base_url' => config('anthropic.base_url'),
+            'betas' => config('anthropic.beta'),
+            'max_retries' => config('anthropic.max_retries'),
+            'http_client' => new Guzzle(['timeout' => 120, 'connect_timeout' => 5]),
+        ])
         ->make());
 }
 ```
 
-The replacement is a new client, so it only has what you pass it: carry over the config values you rely on, like the API version and betas above (a blank version keeps the default), and `withWorkspaceId()`, `withAuthToken()`, `withMaxRetries((int) config('anthropic.max_retries'))`, `withMiddleware(new \Anthropic\Middleware\RefusalFallbackMiddleware(config('anthropic.fallback_models', [])))`, your `middleware` entries through `withMiddleware()` or `withBaseUrl((string) config('anthropic.base_url'))` when you use those keys, and `withMiddleware(new \Anthropic\Laravel\Middleware\DispatchesEvents(fn () => app('events')))` to keep the events and [token budgets](../usage/token-budgets.md) (a replacement's streams aren't charged, since the package's own client charges them when they end), `new \Anthropic\Laravel\Middleware\AddsToContext(fn () => app(\Illuminate\Log\Context\Repository::class))` to keep Context and `new \Anthropic\Laravel\Middleware\RecordsInTelescope` to keep the Telescope entries. Push `app(\Laravel\Nightwatch\Core::class)->guzzleMiddleware()` onto your Guzzle stack to keep Nightwatch. For `laravel_client`, give your Guzzle client `'handler' => Http::buildHandlerStack()`, which fixes the fakes at the moment it's built. On Laravel 12, that stack reads two options only Laravel's own requests carry, so add them first: `$stack->unshift(fn (callable $handler) => fn ($request, array $options) => $handler($request, $options + ['laravel_data' => [], 'on_stats' => fn () => null]))`. `http.middleware` reaches only the package's own Guzzle client, so push your middleware onto the handler stack of the client you build. The package's own client is built first and handed to the closure, so the package still needs a key or token (its own, or laravel/ai's), or `ApiKeyIsMissing` is thrown before your closure runs. The replacement is the default connection only: named connections and `withApiKey()` still build the package's own client.
+The replacement is a new client, so it only has what you pass it: a null or blank value above keeps the default, and what else you rely on is yours to carry over. That's `withMiddleware(new \Anthropic\Middleware\RefusalFallbackMiddleware(config('anthropic.fallback_models', [])))` and your `middleware` entries when you use those keys, and `withMiddleware(new \Anthropic\Laravel\Middleware\DispatchesEvents(fn () => app('events')))` to keep the events and [token budgets](../usage/token-budgets.md) (a replacement's streams aren't charged, since the package's own client charges them when they end), `new \Anthropic\Laravel\Middleware\AddsToContext(fn () => app(\Illuminate\Log\Context\Repository::class))` to keep Context and `new \Anthropic\Laravel\Middleware\RecordsInTelescope` to keep the Telescope entries. Push `app(\Laravel\Nightwatch\Core::class)->guzzleMiddleware()` onto your Guzzle stack to keep Nightwatch. `laravel_client` needs a handler stack of its own (see below). `http.middleware` reaches only the package's own Guzzle client, so push your middleware onto the handler stack of the client you build. The package's own client is built first and handed to the closure, so the package still needs a key or token (its own, or laravel/ai's), or `ApiKeyIsMissing` is thrown before your closure runs. The replacement is the default connection only: named connections and `withApiKey()` still build the package's own client.
+
+To keep `laravel_client`, build your Guzzle client's `handler` as the package builds its own:
+
+```php
+use GuzzleHttp\HandlerStack;
+use Illuminate\Support\Facades\Http;
+
+$pending = Http::createPendingRequest();
+$stack = HandlerStack::create();
+
+foreach (Http::getGlobalMiddleware() as $middleware) {
+    $stack->push($middleware);
+}
+
+$stack->push($pending->buildRecorderHandler());
+$stack->push($pending->buildStubHandler());
+
+// two options Laravel 12 reads without a default
+$stack->unshift(fn (callable $handler) => fn ($request, array $options) => $handler($request, $options + ['laravel_data' => [], 'on_stats' => fn () => null]));
+
+new Guzzle(['handler' => $stack, 'timeout' => 120]);
+```
+
+The fakes are then fixed at the moment the client is built. Don't use `Http::buildHandlerStack()`: it adds the handler that dispatches Laravel's `RequestSending` with the request as it is, your API key in its headers, and never the `ResponseReceived` that goes with it.
 
 Use `extend()`, not `singleton()` or `instance()`: the package's provider is deferred, and when it loads it registers its own binding over an earlier one, while an extender survives and runs on the package's client. `Anthropic::fake()` still replaces the result in tests. The factory's options are on the [Configuration page in the PHP docs](https://mozex.dev/docs/anthropic-php/v1/reference/configuration).

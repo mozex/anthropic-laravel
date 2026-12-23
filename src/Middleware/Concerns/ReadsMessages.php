@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Anthropic\Laravel\Middleware\Concerns;
 
+use Anthropic\Exceptions\ErrorException;
 use Http\Discovery\Psr17Factory;
 use Psr\Http\Message\MessageInterface;
 use Psr\Http\Message\RequestInterface;
@@ -153,15 +154,25 @@ trait ReadsMessages
     }
 
     /**
-     * The answer's request ID: its `request-id` header, else the `request_id` an error body carries.
+     * The answer's request ID, as the client's exception gives it: the `request_id` an error body carries, else the
+     * header's, a cloud platform's own included.
      *
      * @param  array<array-key, mixed>|null  $body
      */
     private static function requestId(ResponseInterface $response, ?array $body): ?string
     {
-        $requestId = $response->getHeaderLine('request-id') !== '' ? $response->getHeaderLine('request-id') : ($body['request_id'] ?? null);
+        $requestId = $body['request_id'] ?? null;
 
-        return is_string($requestId) ? $requestId : null;
+        return is_string($requestId) && $requestId !== '' ? $requestId : ErrorException::requestIdOf($response);
+    }
+
+    /**
+     * A message without the user info and the query of the URLs in it, where a gateway key may ride: an HTTP client ends
+     * its own with the request's.
+     */
+    private static function withoutUrlSecrets(string $message): string
+    {
+        return (string) preg_replace('~(https?://)(?:[^\s/?#@]*@)?([^\s?#]*)(?:[?#]\S*)?~i', '$1$2', $message);
     }
 
     /**

@@ -411,9 +411,12 @@ class ClientBuilder
                 $laravel->push($pending->buildRecorderHandler());
                 $laravel->push($pending->buildStubHandler());
 
+                // A GET's parameters, which Http::assertSent() reads as the request's data; a JSON body is read as sent.
+                parse_str($request->getMethod() === 'GET' ? $request->getUri()->getQuery() : '', $data);
+
                 // Two options every request of Laravel's own client carries, which Laravel 12 reads without a default
                 // (its recorder and stub handlers the data, Http::fake()'s answer the stats callback); 13.30 has defaults.
-                return $laravel($request, $options + ['laravel_data' => [], 'on_stats' => static function (): void {}]);
+                return $laravel($request, $options + ['laravel_data' => $data, 'on_stats' => static function (): void {}]);
             });
         }
 

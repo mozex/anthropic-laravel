@@ -16,7 +16,6 @@ use Anthropic\Laravel\Ledger\Attribution;
 use Anthropic\Laravel\Middleware\Concerns\ReadsMessages;
 use Anthropic\Responses\Meta\MetaInformation;
 use Closure;
-use Exception;
 use Http\Discovery\Psr17Factory;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Http\Client\ConnectionException as LaravelConnectionException;
@@ -70,9 +69,11 @@ class DispatchesEvents
         // A used-up budget refuses a billed call (a Messages request or a batch) before it's sent.
         $budgets = Attribution::current()['budgets'];
         $path = $request->getUri()->getPath();
-        $messages = str_ends_with($path, '/messages');
+        $posted = $request->getMethod() === 'POST';
+        // a usage report's path ends the same way, and is read with a GET
+        $messages = $posted && str_ends_with($path, '/messages');
 
-        if ($budgets !== [] && $request->getMethod() === 'POST' && ($messages || str_ends_with($path, '/messages/batches'))) {
+        if ($budgets !== [] && $posted && ($messages || str_ends_with($path, '/messages/batches'))) {
             Budget::ensureEach(Budget::all($budgets));
         }
 
@@ -100,6 +101,8 @@ class DispatchesEvents
         } catch (Throwable $exception) {
             // Any failure, a stray request under Http::preventStrayRequests() or an app middleware's included, so
             // Laravel's RequestSending is always paired.
+            $message = self::withoutUrlSecrets($exception->getMessage());
+
             if (isset($listening[RequestFailed::class])) {
                 $errorType = match (true) {
                     $exception instanceof TimeoutException => 'client_timeout_error',
@@ -107,11 +110,12 @@ class DispatchesEvents
                     default => 'transport_error',
                 };
 
-                $events->dispatch(new RequestFailed($this->connection, $method, $uri, null, $errorType, $exception->getMessage(), null, self::since($started)));
+                $events->dispatch(new RequestFailed($this->connection, $method, $uri, null, $errorType, $message, null, self::since($started)));
             }
 
             if ($this->laravelEvents) {
-                $events->dispatch(new LaravelConnectionFailed(new LaravelRequest($public), new LaravelConnectionException($exception->getMessage(), 0, $exception instanceof Exception ? $exception : null)));
+                // Without the exception behind it, which holds the request as sent: the key, and the URL's query.
+                $events->dispatch(new LaravelConnectionFailed(new LaravelRequest($public), new LaravelConnectionException($message)));
             }
 
             throw $exception;
@@ -161,7 +165,8 @@ class DispatchesEvents
         }
 
         if ($status >= 400) {
-            $error = is_array($body['error'] ?? null) ? $body['error'] : [];
+            // A cloud platform's own layer answers with a top-level message, and no error object.
+            $error = is_array($body['error'] ?? null) ? $body['error'] : ['message' => $body['message'] ?? $body['Message'] ?? null];
 
             if (isset($listening[RequestFailed::class])) {
                 $events->dispatch(new RequestFailed(
@@ -186,7 +191,7 @@ class DispatchesEvents
 
         if ($this->laravelEvents) {
             // A stream's too, as Laravel's own client sends it: a listener that reads the body drains the stream.
-            $events->dispatch(new LaravelResponseReceived(new LaravelRequest($public), new LaravelResponse(self::withoutBodySecrets($response))));
+            $events->dispatch(new LaravelResponseReceived(new LaravelRequest($public), new LaravelResponse(self::withoutBodySecrets($response->withoutHeader('Set-Cookie')))));
         }
 
         return $response;

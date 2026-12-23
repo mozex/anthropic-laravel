@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Anthropic\Laravel\Middleware;
 
+use Anthropic\Exceptions\ErrorException;
 use Anthropic\Laravel\Middleware\Concerns\ReadsMessages;
 use Closure;
 use Illuminate\Support\Arr;
@@ -57,15 +58,13 @@ class RecordsInTelescope
             throw $exception;
         }
 
-        $requestId = $response->getHeaderLine('request-id');
-
         Telescope::recordClientRequest(IncomingEntry::make([
             ...$entry,
             'response_status' => $response->getStatusCode(),
             'response_headers' => self::masked(self::lowercased($response->withoutHeader('Set-Cookie')), Telescope::$hiddenRequestHeaders),
             'response' => self::content($response),
             'duration' => self::since($started),
-        ])->tags(self::tags($model, $requestId !== '' ? $requestId : null)));
+        ])->tags(self::tags($model, ErrorException::requestIdOf($response))));
 
         return $response;
     }
