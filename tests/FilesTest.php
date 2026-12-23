@@ -28,6 +28,7 @@ use Illuminate\Http\File;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Sleep;
+use Laravel\Prompts\Prompt;
 use Tests\TestCase;
 
 uses(TestCase::class);
@@ -323,6 +324,8 @@ test('anthropic:files:prune goes on past a file it can\'t delete, and fails', fu
 
 test('anthropic:files:prune asks first in production, and deletes nothing on a no', function () {
     app()->detectEnvironment(fn (): string => 'production');
+    // outside the testing environment, a prompt without a terminal takes its default and asks nothing
+    Prompt::fallbackWhen(true);
     Anthropic::fake([FileListResponse::fake(['data' => [['created_at' => '2025-01-01T00:00:00Z']]])]);
 
     $this->artisan('anthropic:files:prune', ['--days' => 30])
