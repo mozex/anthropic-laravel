@@ -81,6 +81,92 @@ $report->update(['claude_session_id' => $session->id]);
 
 `create()` returns as soon as the session exists, so this can run in a controller. A retried job would start a second session and pay for both, so check the column first there. A budget can only be added here. `update()` can raise or remove it later, and that's how a session that stopped at it goes on.
 
+## Showing a reply as it's written
+
+To ask a session something while someone watches, follow it from a queued job. `follow()` sends the message once, gives you each event as it happens, and reconnects by itself when the connection drops:
+
+```php
+use Anthropic\Laravel\Facades\Anthropic;
+use App\Models\Report;
+use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Foundation\Queue\Queueable;
+use Illuminate\Support\Facades\Broadcast;
+
+class AskAboutReport implements ShouldQueue
+{
+    use Queueable;
+
+    public int $timeout = 600;
+
+    public int $tries = 1; // a second try would send the question again
+
+    public function __construct(public Report $report, public string $question) {}
+
+    public function handle(): void
+    {
+        $events = Anthropic::sessions()->events()->follow(
+            $this->report->claude_session_id,
+            ['event_deltas' => ['agent.message']],
+            send: [['type' => 'user.message', 'content' => [['type' => 'text', 'text' => $this->question]]]],
+        );
+        $questionId = $stopReason = null;
+        $taken = false;
+        $live = true;
+
+        foreach ($events as $event) {
+            // the question comes first, and again once the agent takes it: what's in between answers something else
+            $questionId ??= $event->id;
+            $taken = $taken || ($event->id === $questionId && $event->processedAt !== null);
+
+            if (! $taken) {
+                continue;
+            }
+
+            if ($event->type === 'event_delta' && $live) {
+                // after one that can't be sent, the rest are skipped
+                $live = $this->tell('reply.delta', ['id' => $event->eventId, 'text' => $event->text()]);
+            }
+
+            if ($event->type === 'agent.message') {
+                $this->report->messages()->firstOrCreate(['event_id' => $event->id], ['text' => $event->text()]);
+                $this->tell('reply.saved', ['id' => $event->id]);
+            }
+
+            if ($event->type === 'session.status_idle') {
+                $stopReason = $event->stopReason;
+
+                break;
+            }
+        }
+
+        $this->tell('reply.done', ['stop_reason' => $stopReason]); // null when the session itself ended
+    }
+
+    public function failed(): void
+    {
+        $this->tell('reply.failed', []);
+    }
+
+    private function tell(string $name, array $data): bool
+    {
+        // an update that can't be sent is reported, and doesn't cost the reply
+        return rescue(function () use ($name, $data): bool {
+            Broadcast::private("reports.{$this->report->id}")->as($name)->with($data)->sendNow();
+
+            return true;
+        }, false);
+    }
+}
+```
+
+The browser appends each `reply.delta` to the message with that `id`. Under load the API can stop sending them partway, so on `reply.saved` have it fetch the stored message and show that. A turn that fails or is refused can end without its message: at `reply.done` or `reply.failed`, drop whatever got no `reply.saved`.
+
+A session at its budget refuses the message, and so does one that waits for an answer to a tool call (unless it has async tools). The job then fails with a `BadRequestException`.
+
+The job holds a worker until the agent stops, so keep it for replies someone waits for, on a queue whose `retry_after` is longer than the job's `$timeout`. For the hour-long report, let the webhook below tell you.
+
+This agent has no tools of your own. If yours does, answer its calls inside the loop, and don't leave at an idle whose `stopReason` is `requires_action`: one can come even for a call you've just answered.
+
 ## Picking up the result
 
 The session's `status` goes from `running` to `idle` when the agent stops, or to `terminated` when it hits an error it can't recover from. Rather than polling for it, let a [webhook](./webhooks.md) tell you. Subscribe the endpoint to `session.status_idled` and `session.status_terminated` in the Console, and queue the listener:
@@ -160,7 +246,7 @@ static::deleting(function (Report $report): void {
 });
 ```
 
-A `running` session can't be deleted: the API's error leaves the hook, so the report stays too. On a model with `SoftDeletes`, use `forceDeleting`, or a report you restore has lost its session. `archive()` keeps the history and takes no more messages.
+A `running` session can't be deleted: the API's error leaves the hook, so the report stays too. Stop the agent first with `Anthropic::sessions()->events()->send($id, ['events' => [['type' => 'user.interrupt']]])`, and delete the report once the session's `status` is `idle`, a moment later. On a model with `SoftDeletes`, use `forceDeleting`, or a report you restore has lost its session. `archive()` keeps the history and takes no more messages.
 
 ## Testing
 
@@ -179,6 +265,24 @@ Anthropic::assertSent(Sessions::class, fn (string $method, array $parameters) =>
     && $parameters['metadata'] === ['report_id' => (string) $report->id]);
 ```
 
+A job that follows a session gets its events from `SessionEventStream::fake()`:
+
+```php
+use Anthropic\Resources\SessionEvents;
+use Anthropic\Responses\Sessions\SessionEventStream;
+
+Anthropic::fake()->respondTo([SessionEvents::class, 'stream'], fn () => SessionEventStream::fake([
+    ['type' => 'agent.message', 'id' => 'sevt_1', 'processed_at' => '2026-03-15T10:00:00Z', 'content' => [['type' => 'text', 'text' => 'Sales grew by 4%.']]],
+    ['type' => 'session.status_idle', 'id' => 'sevt_2', 'processed_at' => '2026-03-15T10:00:01Z', 'stop_reason' => ['type' => 'end_turn']],
+]));
+
+AskAboutReport::dispatchSync($report, 'How were sales?');
+
+expect($report->messages()->sole()->text)->toBe('Sales grew by 4%.');
+
+Anthropic::assertSent(SessionEvents::class, fn (string $method) => $method === 'send');
+```
+
 ---
 
-For custom tools and their permission policies, overriding an agent for one session, repositories, memory stores and every field, see the [Managed Agents page in the PHP docs](https://mozex.dev/docs/anthropic-php/v1/usage/managed-agents) or the [Managed Agents guides](https://platform.claude.com/docs/en/managed-agents/overview) on the Anthropic docs.
+For custom tools and their permission policies, answering tool calls, previews, a session's history, overriding an agent for one session, repositories, memory stores and every field, see the [Managed Agents page in the PHP docs](https://mozex.dev/docs/anthropic-php/v1/usage/managed-agents) or the [Managed Agents guides](https://platform.claude.com/docs/en/managed-agents/overview) on the Anthropic docs.
