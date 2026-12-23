@@ -88,7 +88,7 @@ foreach (Anthropic::files()->iterate(['limit' => 100]) as $file) {
 
 ## Downloading a file
 
-Only files produced by the [code execution tool](https://platform.claude.com/docs/en/agents-and-tools/tool-use/code-execution-tool) or [Skills](https://platform.claude.com/docs/en/build-with-claude/skills-guide) can be downloaded; check `downloadable` first. `downloadToDisk()` writes one onto a disk, through a temporary stream, so S3 gets the size it needs, and a download that fails or is cut off halfway throws and leaves nothing behind:
+Only files produced by the [code execution tool](https://platform.claude.com/docs/en/agents-and-tools/tool-use/code-execution-tool) or [Skills](https://platform.claude.com/docs/en/build-with-claude/skills-guide), and those a [Managed Agents](./managed-agents.md#picking-up-the-result) session wrote, can be downloaded; check `downloadable` first. `downloadToDisk()` writes one onto a disk, through a temporary stream, so S3 gets the size it needs, and a download that fails or is cut off halfway throws and leaves nothing behind:
 
 ```php
 Anthropic::files()->downloadToDisk('file_011CPMxVD3fHLUhvTqtsQA5w', 's3', 'outputs/chart.png');

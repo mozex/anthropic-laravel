@@ -41,7 +41,7 @@ class SetUpReportAgent extends Command
 }
 ```
 
-`limited` networking keeps the sandbox, and the agent's web tools, to the hosts in `allowed_hosts`. List them if you know them: with `unrestricted`, something the agent reads could trick it into sending your data away.
+`limited` networking keeps the sandbox, and the agent's web tools, to the hosts in `allowed_hosts`. `packages` needs `allow_package_managers`, which also opens the public registries and code hosts, such as PyPI, npm and GitHub. Something the agent reads could trick it into sending your data to any host it can reach, so when that input isn't yours, leave both out and list only the hosts the task needs.
 
 To change the agent later, update it. That makes a new version, which new sessions use:
 
@@ -79,14 +79,16 @@ $session = Anthropic::sessions()->create([
 $report->update(['claude_session_id' => $session->id]);
 ```
 
-`create()` returns as soon as the session exists, so this can run in a controller. A retried job would start a second session and pay for both, so check the column first there. The budget can only be set here.
+`create()` returns as soon as the session exists, so this can run in a controller. A retried job would start a second session and pay for both, so check the column first there. A budget can only be added here. `update()` can raise or remove it later, and that's how a session that stopped at it goes on.
 
 ## Picking up the result
 
-The session's `status` goes from `running` to `idle` when the agent stops. Rather than polling for it, let a [webhook](./webhooks.md) tell you, and queue the listener:
+The session's `status` goes from `running` to `idle` when the agent stops, or to `terminated` when it hits an error it can't recover from. Rather than polling for it, let a [webhook](./webhooks.md) tell you. Subscribe the endpoint to `session.status_idled` and `session.status_terminated` in the Console, and queue the listener:
 
 ```php
 use Anthropic\Laravel\Events\WebhookReceived;
+use Anthropic\Laravel\Facades\Anthropic;
+use App\Models\Report;
 use Illuminate\Contracts\Queue\ShouldQueue;
 
 class StoreReport implements ShouldQueue
@@ -97,49 +99,73 @@ class StoreReport implements ShouldQueue
     public function handle(WebhookReceived $received): void
     {
         $data = $received->event->data;
-        $report = $data->type === 'session.status_idled'
-            ? Report::firstWhere('claude_session_id', $data->sessionId)
-            : null;
+
+        if (! in_array($data->type, ['session.status_idled', 'session.status_terminated'], true)) {
+            return;
+        }
+
+        // the endpoint can serve sessions this model knows nothing about
+        $report = Report::firstWhere('claude_session_id', (string) $data->id);
 
         if ($report === null) {
             return;
         }
 
-        $files = Anthropic::files()->list([
-            'scope_id' => $data->sessionId,
+        if ($data->type === 'session.status_terminated') {
+            // it failed, or you archived it
+            $report->update(['failed_at' => now()]);
+
+            return;
+        }
+
+        $files = Anthropic::files()->iterate([
+            'scope_id' => $report->claude_session_id,
             'betas' => ['managed-agents-2026-04-01'],
         ]);
 
-        foreach ($files->data as $file) {
+        foreach ($files as $file) {
             if ($file->downloadable) {
                 Anthropic::files()->downloadToDisk($file->id, 's3', "reports/{$report->id}/".basename($file->filename));
             }
         }
 
-        $report->update(['cost_in_cents' => Anthropic::sessions()->retrieve($data->sessionId)->usage?->listCost?->amount]);
+        $session = Anthropic::sessions()->retrieve($report->claude_session_id);
+        $report->update(['cost_in_cents' => $session->usage?->listCost?->amount]);
     }
 }
 ```
 
 `idle` means the agent waits, not that it succeeded: it also goes idle at its budget, or when it needs an answer from you. A file you mounted is on that list too, but can't be downloaded.
 
+Webhooks come from the Claude API and [Claude Platform on AWS](../reference/platforms.md). On Google Cloud, check the sessions of unfinished reports from a scheduled command instead, with `Anthropic::sessions()->retrieve($id)->status`.
+
 ## Cleaning up
 
 A session keeps its history until you delete it, along with the files it wrote:
 
 ```php
+use Anthropic\Exceptions\NotFoundException;
+use Anthropic\Laravel\Facades\Anthropic;
+
 static::deleting(function (Report $report): void {
-    if ($report->claude_session_id !== null) {
+    if ($report->claude_session_id === null) {
+        return;
+    }
+
+    try {
         Anthropic::sessions()->delete($report->claude_session_id);
+    } catch (NotFoundException) {
+        // already gone
     }
 });
 ```
 
-A `running` session can't be deleted, and the API answers with an error. `archive()` keeps the history and takes no more messages.
+A `running` session can't be deleted: the API's error leaves the hook, so the report stays too. On a model with `SoftDeletes`, use `forceDeleting`, or a report you restore has lost its session. `archive()` keeps the history and takes no more messages.
 
 ## Testing
 
 ```php
+use Anthropic\Laravel\Facades\Anthropic;
 use Anthropic\Resources\Sessions;
 use Anthropic\Responses\Sessions\SessionResponse;
 
