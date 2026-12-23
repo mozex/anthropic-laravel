@@ -48,7 +48,7 @@ The prompt becomes a user message, and `max_tokens_to_sample` becomes `max_token
 
 ```php
 $response = Anthropic::messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 100,
     'messages' => [
         ['role' => 'user', 'content' => 'Hello, Claude'],

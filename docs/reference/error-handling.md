@@ -81,7 +81,7 @@ class AskClaudeJob implements ShouldQueue
 
     public function middleware(): array
     {
-        return [new ThrottlesAnthropic('claude-sonnet-5-5')];
+        return [new ThrottlesAnthropic('claude-sonnet-5-6')];
     }
 
     // each release counts as an attempt, so bound the job by time
@@ -108,7 +108,7 @@ A rate limit or an overload holds back every job with the same key until the wai
 Two options act before a job calls:
 
 ```php
-(new ThrottlesAnthropic('claude-sonnet-5-5'))
+(new ThrottlesAnthropic('claude-sonnet-5-6'))
     ->budget(20000)     // wait for the reset while the last answer left fewer tokens than this
     ->concurrency(5);   // at most 5 of these jobs call at once (Cache::funnel, a store with locks)
 ```

@@ -56,7 +56,7 @@ It takes a `FileResponse`, the file or its ID, and the model's array and JSON ho
 
 ```php
 $response = Anthropic::messages()->create([
-    'model' => 'claude-opus-5-5',
+    'model' => 'claude-opus-5-6',
     'max_tokens' => 1024,
     'messages' => [[
         'role' => 'user',

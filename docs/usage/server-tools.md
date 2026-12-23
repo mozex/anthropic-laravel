@@ -13,7 +13,7 @@ The primary server tools are **web search** and **code execution**.
 use Anthropic\Laravel\Facades\Anthropic;
 
 $response = Anthropic::messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'tools' => [
         ['type' => 'web_search_20250305', 'name' => 'web_search'],
@@ -64,7 +64,7 @@ A newer version `web_search_20260209` adds dynamic filtering (Claude writes code
 
 ```php
 $response = Anthropic::messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 4096,
     'tools' => [
         ['type' => 'code_execution_20250825', 'name' => 'code_execution'],
@@ -89,7 +89,7 @@ Code execution runs in a container that persists for 30 days. To reuse it across
 
 ```php
 $followUp = Anthropic::messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 4096,
     'container' => $response->container['id'],
     'tools' => [
@@ -135,7 +135,7 @@ The MCP connector (beta) lets the API call tools on a remote MCP server for you.
 
 ```php
 $response = Anthropic::messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'betas' => ['mcp-client-2025-11-20'],
     'mcp_servers' => [[
@@ -164,7 +164,7 @@ $token = $request->user()->createToken('claude-mcp', ['orders:read'], now()->add
 $orders = Anthropic::mcpServer('/mcp/orders', token: $token);
 
 $response = Anthropic::messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'betas' => [McpServer::BETA],
     'mcp_servers' => [$orders->toArray()],

@@ -58,7 +58,7 @@ Only a credential is required: the API key, an auth token in its place, or [OAut
 ```env
 ANTHROPIC_API_KEY=sk-ant-...
 ANTHROPIC_REQUEST_TIMEOUT=30
-ANTHROPIC_BETA=context-management-2025-06-27,extended-cache-ttl-2025-04-11
+ANTHROPIC_BETA=context-management-2025-06-27,interleaved-thinking-2025-05-14
 ```
 
 | Variable | Default | Purpose |
@@ -187,7 +187,7 @@ ANTHROPIC_HTTP_LARAVEL_EVENTS=true
 
 With `laravel_client` on, `Http::fake()` answers the requests, `Http::assertSent()` sees them and `Http::preventStrayRequests()` applies, whenever they're set; an app's own catch-all `Http::fake()` then catches them too. With `laravel_events` on, each attempt also dispatches Laravel's `RequestSending`, then `ResponseReceived` or `ConnectionFailed`, always as a pair, which Telescope and Sentry record as outgoing requests; the credential headers are taken out and the credentials in a body masked first. A streamed answer gets them too, as with Laravel's own client, so a listener that reads its body drains the stream.
 
-Telescope can also record the calls itself, tagged so you can filter them. With `ANTHROPIC_HTTP_TELESCOPE=true`, each attempt becomes a client request entry tagged `anthropic`, `model:claude-opus-5-5` and `req:req_018EeWyXxfu5pfWkrYcMdjWG`. Credentials are taken out or masked, in the answer too, and Telescope's own `hideRequestHeaders()` and hidden parameters apply. Turn on this or `laravel_events`, not both, or every call shows up twice. Telescope stores the bodies, so your prompts land in its database. The options of Telescope's own client request watcher, such as `ignore_hosts`, don't apply to these entries.
+Telescope can also record the calls itself, tagged so you can filter them. With `ANTHROPIC_HTTP_TELESCOPE=true`, each attempt becomes a client request entry tagged `anthropic`, `model:claude-opus-5-6` and `req:req_018EeWyXxfu5pfWkrYcMdjWG`. Credentials are taken out or masked, in the answer too, and Telescope's own `hideRequestHeaders()` and hidden parameters apply. Turn on this or `laravel_events`, not both, or every call shows up twice. Telescope stores the bodies, so your prompts land in its database. The options of Telescope's own client request watcher, such as `ignore_hosts`, don't apply to these entries.
 
 With Laravel Nightwatch installed, its Guzzle middleware is attached on its own, so the calls appear in Nightwatch as outgoing requests. It stays off while `laravel_client` is on, because Nightwatch already records Laravel's HTTP client. Set `ANTHROPIC_HTTP_NIGHTWATCH=false` to leave the calls out; with `NIGHTWATCH_ENABLED=false` nothing is attached. A streamed call's duration there is the time to its headers, not to the end of the answer. Nightwatch keeps the URL's query string, so a gateway key passed there needs `Nightwatch::redactOutgoingRequests()`.
 
@@ -231,7 +231,7 @@ Context::hydrated(function (Repository $context) {
 ```php
 // in the job
 $response = Anthropic::messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'system' => 'Reply in '.locale_get_display_language(app()->getLocale(), 'en').'.',
     'messages' => [['role' => 'user', 'content' => $question]],
@@ -344,7 +344,7 @@ Anthropic ships new capabilities behind beta feature flags first. You opt in by 
 Set `ANTHROPIC_BETA` in `.env` as a comma-separated list. The service provider picks it up and applies it to the underlying client as a default header:
 
 ```env
-ANTHROPIC_BETA=context-management-2025-06-27,extended-cache-ttl-2025-04-11
+ANTHROPIC_BETA=context-management-2025-06-27,interleaved-thinking-2025-05-14
 ```
 
 That's equivalent to replacing the config entry with a plain PHP array if you prefer keeping betas in version control rather than env:
@@ -353,7 +353,7 @@ That's equivalent to replacing the config entry with a plain PHP array if you pr
 // config/anthropic.php
 'beta' => [
     'context-management-2025-06-27',
-    'extended-cache-ttl-2025-04-11',
+    'interleaved-thinking-2025-05-14',
 ],
 ```
 
@@ -367,7 +367,7 @@ Pass a `betas` array inside the parameters you hand to any resource method. The 
 use Anthropic\Laravel\Facades\Anthropic;
 
 $response = Anthropic::messages()->create([
-    'model' => 'claude-opus-5-5',
+    'model' => 'claude-opus-5-6',
     'max_tokens' => 1024,
     'messages' => [
         ['role' => 'user', 'content' => 'Hello!'],
@@ -380,7 +380,7 @@ This is what you want when one piece of code needs a beta the rest of your app d
 
 ### Combining both
 
-Global and per-request stack. If your config has `context-management-2025-06-27` and a specific call passes `betas: ['extended-cache-ttl-2025-04-11']`, that one request sends both values, de-duplicated.
+Global and per-request stack. If your config has `context-management-2025-06-27` and a specific call passes `betas: ['interleaved-thinking-2025-05-14']`, that one request sends both values, de-duplicated.
 
 A typical pattern: keep stable betas your team has adopted in config, opt into experimental ones per call.
 
@@ -390,7 +390,7 @@ A typical pattern: keep stable betas your team has adopted in config, opt into e
 
 // Specific call adds another beta for this request only
 Anthropic::messages()->create([
-    'model' => 'claude-opus-5-5',
+    'model' => 'claude-opus-5-6',
     'max_tokens' => 1024,
     'messages' => [...],
     'betas' => ['interleaved-thinking-2025-05-14'],

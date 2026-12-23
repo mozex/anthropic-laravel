@@ -11,7 +11,7 @@ Tool use (function calling) lets you give Claude custom functions it can call du
 use Anthropic\Laravel\Facades\Anthropic;
 
 $response = Anthropic::messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'tools' => [
         [
@@ -65,7 +65,7 @@ class GetWeather
 $weather = Anthropic::tool(GetWeather::class);
 
 $response = Anthropic::messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'tools' => [$weather->toArray()],
     'messages' => [['role' => 'user', 'content' => 'What is the weather in San Francisco?']],
@@ -92,7 +92,7 @@ An `input_schema` option takes a schema array, an `Illuminate\JsonSchema` type, 
 use Anthropic\Laravel\Facades\Anthropic;
 
 $reply = Anthropic::messages()->toolRunner([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'messages' => [['role' => 'user', 'content' => $request->input('question')]],
 ], [GetWeather::class, LookUpOrder::class], maxIterations: 10)->runUntilDone();
@@ -119,7 +119,7 @@ With `stream: true` each turn comes as the package's own stream, read inside the
 ```php
 return response()->eventStream(function () use ($request) {
     $runner = Anthropic::messages()->toolRunner([
-        'model' => 'claude-sonnet-5-5',
+        'model' => 'claude-sonnet-5-6',
         'max_tokens' => 1024,
         'messages' => [['role' => 'user', 'content' => $request->input('question')]],
     ], [GetWeather::class], stream: true);
@@ -163,7 +163,7 @@ use Illuminate\Support\Facades\Storage;
 $memory = new DiskMemoryTool(Storage::disk('s3'), "memories/{$request->user()->id}");
 
 $reply = Anthropic::messages()->toolRunner([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'messages' => [['role' => 'user', 'content' => $request->input('message')]],
 ], [$memory])->runUntilDone();
@@ -237,7 +237,7 @@ Execute the tool in your Laravel code, then send the result back in a second req
 ```php
 // First request
 $response = Anthropic::messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'tools' => $tools,
     'messages' => [
@@ -252,7 +252,7 @@ $weather = app(WeatherService::class)->get(
 
 // Second request with the result
 $followUp = Anthropic::messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'tools' => $tools,
     'messages' => [
@@ -357,7 +357,7 @@ The `tool_choice` parameter influences when Claude uses tools:
 'tool_choice' => ['type' => 'none']
 ```
 
-Claude Opus 5.5, Sonnet 5.5, Fable 5.1 and Mythos 5.1 return a 400 for `any` and `tool`, and so does budget-based [thinking](./thinking.md) on any model; use `auto` with `'strict' => true` there.
+Every Fable, Mythos, Opus and Sonnet model from Claude 5.1 on returns a 400 for `any` and `tool`, and so does budget-based [thinking](./thinking.md) on any model; use `auto` with `'strict' => true` there.
 
 ---
 

@@ -13,8 +13,8 @@ use Anthropic\Laravel\Facades\Anthropic;
 $response = Anthropic::models()->list();
 
 foreach ($response->data as $model) {
-    $model->id;             // 'claude-sonnet-5-5'
-    $model->displayName;    // 'Claude Sonnet 5.5'
+    $model->id;             // 'claude-sonnet-5-6'
+    $model->displayName;    // 'Claude Sonnet 5.6'
     $model->createdAt;      // '2026-09-28T00:00:00Z'
     $model->maxInputTokens; // 1000000
     $model->maxTokens;      // 128000
@@ -79,10 +79,10 @@ It's built on `Cache::flexible()`: fresh for an hour, then served for up to a da
 ## Retrieving a single model
 
 ```php
-$response = Anthropic::models()->retrieve('claude-sonnet-5-5');
+$response = Anthropic::models()->retrieve('claude-sonnet-5-6');
 
-$response->id;             // 'claude-sonnet-5-5'
-$response->displayName;    // 'Claude Sonnet 5.5'
+$response->id;             // 'claude-sonnet-5-6'
+$response->displayName;    // 'Claude Sonnet 5.6'
 $response->createdAt;      // '2026-09-28T00:00:00Z'
 $response->maxInputTokens; // 1000000
 $response->maxTokens;      // 128000
@@ -101,7 +101,7 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schedule;
 
 Schedule::call(function () {
-    foreach (config('services.anthropic.models', ['claude-sonnet-5-5']) as $id) {
+    foreach (config('services.anthropic.models', ['claude-sonnet-5-6']) as $id) {
         $model = Anthropic::models()->retrieve($id);
 
         if ($model->isRetiring() || $model->isRetired()) {
@@ -117,7 +117,7 @@ Schedule::call(function () {
 
 `isRetiring()` is true for a deprecated model, which still answers, and `isRetired()` for a retired one. A deprecated model whose date has passed is overdue (`isRetirementOverdue()`): it may stop answering at any time. `php artisan anthropic:doctor` runs the same check on your `fallback_models` (see [Diagnostics](../reference/diagnostics.md)).
 
-To move to a new model gradually, let [Pennant](https://laravel.com/docs/pennant) pick it per user, then finish or undo the rollout without a deploy, with `Feature::activateForEveryone('claude-sonnet-5-5')` or `deactivateForEveryone()`:
+To move to a new model gradually, let [Pennant](https://laravel.com/docs/pennant) pick it per user, then finish or undo the rollout without a deploy, with `Feature::activateForEveryone('claude-sonnet-5-6')` or `deactivateForEveryone()`:
 
 ```php
 use Anthropic\Laravel\Facades\Anthropic;
@@ -126,10 +126,10 @@ use Illuminate\Support\Lottery;
 use Laravel\Pennant\Feature;
 
 // AppServiceProvider::boot()
-Feature::define('claude-sonnet-5-5', fn (User $user) => Lottery::odds(1, 10)->choose());
+Feature::define('claude-sonnet-5-6', fn (User $user) => Lottery::odds(1, 10)->choose());
 
 // where you call Claude; in a queued job, name the user: Feature::for($user)->active(...)
-$model = Feature::active('claude-sonnet-5-5') ? 'claude-sonnet-5-5' : 'claude-sonnet-4-6';
+$model = Feature::active('claude-sonnet-5-6') ? 'claude-sonnet-5-6' : 'claude-sonnet-4-6';
 
 $response = Anthropic::messages()->create(['model' => $model, 'max_tokens' => 1024, 'messages' => [...]]);
 ```
@@ -141,7 +141,7 @@ Pennant stores each user's result, so a user stays on one model while you compar
 Each model reports what it supports through a `capabilities` object. The common fields are typed:
 
 ```php
-$model = Anthropic::models()->retrieve('claude-sonnet-5-5');
+$model = Anthropic::models()->retrieve('claude-sonnet-5-6');
 
 $model->capabilities?->batch->supported;
 $model->capabilities?->citations->supported;
@@ -149,6 +149,7 @@ $model->capabilities?->codeExecution->supported;
 $model->capabilities?->imageInput->supported;
 $model->capabilities?->pdfInput->supported;
 $model->capabilities?->structuredOutputs->supported;
+$model->capabilities?->asyncTools?->supported;
 $model->capabilities?->thinking->supported;
 $model->capabilities?->thinking->types->betweenTools?->supported;
 $model->capabilities?->effort->xhigh?->supported;
@@ -178,7 +179,7 @@ $model = Cache::remember('anthropic.pdf_model', now()->addDay(), function () {
         }
     }
 
-    return 'claude-sonnet-5-5';
+    return 'claude-sonnet-5-6';
 });
 ```
 

@@ -48,7 +48,7 @@ Keep the ID where the code that sends messages can read it, such as `config('ser
 
 ```php
 $response = Anthropic::messages()->create([
-    'model' => 'claude-opus-5-5',
+    'model' => 'claude-opus-5-6',
     'max_tokens' => 4096,
     'container' => [
         'skills' => [['type' => 'custom', 'skill_id' => config('services.skills.financial'), 'version' => 'latest']],

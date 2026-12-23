@@ -306,7 +306,7 @@ return [
     | Use ANTHROPIC_BETA as a comma separated list, or replace the default
     | with a plain array of strings in this file.
     |
-    | Example: ANTHROPIC_BETA=context-management-2025-06-27,extended-cache-ttl-2025-04-11
+    | Example: ANTHROPIC_BETA=context-management-2025-06-27,interleaved-thinking-2025-05-14
     */
 
     'beta' => array_values(array_filter(array_map(

@@ -27,7 +27,7 @@ use Anthropic\Laravel\Facades\Anthropic;
 
 // counted with the same key laravel/ai sends prompts with
 $tokens = Anthropic::messages()->countTokens([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'messages' => [['role' => 'user', 'content' => $prompt]],
 ])->inputTokens;
 ```

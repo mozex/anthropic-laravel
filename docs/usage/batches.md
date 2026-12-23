@@ -15,7 +15,7 @@ $response = Anthropic::batches()->create([
         [
             'custom_id' => 'request-1',
             'params' => [
-                'model' => 'claude-sonnet-5-5',
+                'model' => 'claude-sonnet-5-6',
                 'max_tokens' => 1024,
                 'messages' => [
                     ['role' => 'user', 'content' => 'What is the capital of France?'],

@@ -11,7 +11,7 @@ Streaming lets you receive Claude's response as it's generated. Perfect for chat
 use Anthropic\Laravel\Facades\Anthropic;
 
 $stream = Anthropic::messages()->createStreamed([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'messages' => [
         ['role' => 'user', 'content' => 'Tell me a short story.'],
@@ -54,7 +54,7 @@ Route::post('/conversations/{conversation}/messages', function (Conversation $co
 
 Route::get('/conversations/{conversation}/reply', function (Conversation $conversation) {
     return Anthropic::messages()->createStreamed([
-        'model' => 'claude-sonnet-5-5',
+        'model' => 'claude-sonnet-5-6',
         'max_tokens' => 1024,
         'messages' => $conversation->messages()->orderBy('id')->get(['role', 'content'])->toArray(),
     ])
@@ -99,7 +99,7 @@ class AskClaude implements ShouldQueue
     public function handle(): void
     {
         $message = Anthropic::messages()->createStreamed([
-            'model' => 'claude-sonnet-5-5',
+            'model' => 'claude-sonnet-5-6',
             'max_tokens' => 4096,
             'messages' => $this->conversation->messages()->orderBy('id')->get(['role', 'content'])->toArray(),
         ])->broadcastTo(new PrivateChannel("chat.{$this->conversation->id}"));

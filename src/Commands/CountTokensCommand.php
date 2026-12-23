@@ -26,7 +26,7 @@ class CountTokensCommand extends Command
         $text = $this->argument('text');
 
         if (! is_string($model) || $model === '') {
-            $this->components->error('Pass the model to count for: --model=claude-sonnet-5-5, say.');
+            $this->components->error('Pass the model to count for: --model=claude-sonnet-5-6, say.');
 
             return self::FAILURE;
         }

@@ -57,7 +57,7 @@ Use the `Anthropic` Facade anywhere in your app:
 use Anthropic\Laravel\Facades\Anthropic;
 
 $response = Anthropic::messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'messages' => [
         ['role' => 'user', 'content' => 'Hello!'],
@@ -71,7 +71,7 @@ The response is a typed, readonly object with properties for the message ID, mod
 
 ```php
 $response->id;                  // 'msg_01BSy0WCV7QR2adFBauynAX7'
-$response->model;               // 'claude-sonnet-5-5'
+$response->model;               // 'claude-sonnet-5-6'
 $response->stop_reason;         // 'end_turn'
 $response->usage->inputTokens;  // 10
 $response->usage->outputTokens; // 19
@@ -108,7 +108,7 @@ $this->post('/ask', ['question' => 'What is the capital of France?']);
 
 // Then assert what was sent
 Anthropic::assertSent(Messages::class, function (string $method, array $parameters): bool {
-    return $method === 'create' && $parameters['model'] === 'claude-sonnet-5-5';
+    return $method === 'create' && $parameters['model'] === 'claude-sonnet-5-6';
 });
 ```
 

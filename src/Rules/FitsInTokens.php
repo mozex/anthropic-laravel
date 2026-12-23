@@ -11,7 +11,7 @@ use Illuminate\Contracts\Validation\ValidationRule;
 
 /**
  * A text that, sent as one user message to `$model`, counts at most `$limit` input tokens: `new FitsInTokens(4000,
- * 'claude-sonnet-5-5')`. It counts with the API (free, but rate limited), so put it last, behind `bail`. A text too
+ * 'claude-sonnet-5-6')`. It counts with the API (free, but rate limited), so put it last, behind `bail`. A text too
  * large for the API to count fails; any other failed count throws, since it isn't the input's fault.
  */
 class FitsInTokens implements ValidationRule

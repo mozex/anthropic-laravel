@@ -11,7 +11,7 @@ The Messages API is the primary way to interact with Claude. Send messages using
 use Anthropic\Laravel\Facades\Anthropic;
 
 $response = Anthropic::messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'messages' => [
         ['role' => 'user', 'content' => 'Hello, world'],
@@ -23,7 +23,7 @@ The response is a `CreateResponse` object with typed properties:
 
 ```php
 $response->id;            // 'msg_01BSy0WCV7QR2adFBauynAX7'
-$response->model;         // 'claude-sonnet-5-5'
+$response->model;         // 'claude-sonnet-5-6'
 $response->stop_reason;   // 'end_turn'
 $response->content[0]->text; // 'Hello! How can I assist you today?'
 
@@ -37,7 +37,7 @@ The Anthropic API is stateless, so you pass the full conversation history on eve
 
 ```php
 $response = Anthropic::messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'messages' => [
         ['role' => 'user', 'content' => 'What is PHP?'],
@@ -62,7 +62,7 @@ $messages = $conversation->messages()
     ->toArray();
 
 $response = Anthropic::messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'messages' => $messages,
 ]);
@@ -74,7 +74,7 @@ Pass instructions, persona, or context through the `system` parameter:
 
 ```php
 $response = Anthropic::messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'system' => 'You are a helpful PHP expert. Answer concisely.',
     'messages' => [
@@ -93,7 +93,7 @@ Claude can read images alongside text. Pass an array of content blocks instead o
 $imagePath = storage_path('app/photos/receipt.jpg');
 
 $response = Anthropic::messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'messages' => [
         [
@@ -127,7 +127,7 @@ $file = Storage::disk('s3')->get('uploads/photo.jpg');
 $mimeType = Storage::disk('s3')->mimeType('uploads/photo.jpg');
 
 $response = Anthropic::messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'messages' => [
         [
@@ -163,7 +163,7 @@ Pass a `metadata.user_id` with each request to associate it with a user in your 
 
 ```php
 $response = Anthropic::messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'metadata' => [
         'user_id' => auth()->user()->uuid,
@@ -194,7 +194,7 @@ class AskClaudeJob implements ShouldQueue
     public function handle(): void
     {
         $response = Anthropic::messages()->create([
-            'model' => 'claude-sonnet-5-5',
+            'model' => 'claude-sonnet-5-6',
             'max_tokens' => 4096,
             'metadata' => ['user_id' => (string) $this->userId],
             'messages' => [
@@ -238,7 +238,7 @@ Sending the same conversation again usually gets another refusal, so drop or rep
 
 ### Falling back to another model
 
-On Claude Fable 5 and Opus 5, the API can retry a refused request on another model instead of returning the refusal to you. It's in beta: pass `fallbacks` with the beta header, then log which model actually answered so your metrics don't lie about model usage:
+On every Claude 5 model except Sonnet 5 and Haiku 5.5, the API can retry a refused request on another model instead of returning the refusal to you. It's in beta: pass `fallbacks` with the beta header, then log which model actually answered so your metrics don't lie about model usage:
 
 ```php
 $response = Anthropic::messages()->create([
@@ -267,7 +267,7 @@ Where server-side fallback isn't available, list fallback models in `.env` and t
 ANTHROPIC_FALLBACK_MODELS=claude-opus-4-8
 ```
 
-The list applies to every model your app calls, and each fallback has to be one the refused model allows: Claude Opus 4.8 or Opus 5 after Claude Fable 5 or Opus 5.5, Claude Sonnet 5 after Claude Sonnet 5.5 (the [fallback credit guide](https://platform.claude.com/docs/en/build-with-claude/fallback-credit) has the full list). Don't combine it with `fallbacks`: with the variable set, a request that passes `fallbacks` throws, so pick one. A streamed request falls back too: the fallback's events go on in the same stream, behind a `fallback` block, and `finalMessage()` has the whole answer. A [message thread](./threads.md)'s turn that continues the thread doesn't: it holds only the new messages, so its refusal comes back as it is. One call can now take a request timeout per model it tries, so size a queued job's `$timeout` for the chain.
+The list applies to every model your app calls, and each fallback has to be one the refused model allows: Claude Opus 4.8 or Opus 5 after Claude Fable 5 or Opus 5.6, Claude Sonnet 5 after Claude Sonnet 5.6 (the [fallback credit guide](https://platform.claude.com/docs/en/build-with-claude/fallback-credit) has the full list). Don't combine it with `fallbacks`: with the variable set, a request that passes `fallbacks` throws, so pick one. A streamed request falls back too: the fallback's events go on in the same stream, behind a `fallback` block, and `finalMessage()` has the whole answer. A [message thread](./threads.md)'s turn that continues the thread doesn't: it holds only the new messages, so its refusal comes back as it is. One call can now take a request timeout per model it tries, so size a queued job's `$timeout` for the chain.
 
 Each request starts from the model you asked for. To keep a conversation on the model that answered, store it and ask for it next time:
 
@@ -296,7 +296,7 @@ class ContinueClaudeJob implements ShouldQueue
 
         do {
             $response = Anthropic::messages()->create([
-                'model' => 'claude-sonnet-5-5',
+                'model' => 'claude-sonnet-5-6',
                 'max_tokens' => 8192,
                 'messages' => $messages,
             ]);
@@ -328,7 +328,7 @@ For long conversations, the compaction betas let the API summarize earlier turns
 
 ```php
 $response = Anthropic::messages()->create([
-    'model' => 'claude-opus-5-5',
+    'model' => 'claude-opus-5-6',
     'max_tokens' => 4096,
     'betas' => ['compact-2026-09-04'],
     'compaction' => ['type' => 'summarize'],

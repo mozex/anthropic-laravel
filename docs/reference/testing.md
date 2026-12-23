@@ -20,7 +20,7 @@ Anthropic::fake([
 ]);
 
 $response = Anthropic::messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'messages' => [
         ['role' => 'user', 'content' => 'Hello!'],
@@ -133,7 +133,7 @@ Anthropic::assertSent(Messages::class);
 // With a callback
 Anthropic::assertSent(Messages::class, function (string $method, array $parameters): bool {
     return $method === 'create'
-        && $parameters['model'] === 'claude-sonnet-5-5';
+        && $parameters['model'] === 'claude-sonnet-5-6';
 });
 
 // Exact count

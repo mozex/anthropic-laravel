@@ -138,7 +138,7 @@ Schedule::call(function () {
 })->daily();
 ```
 
-`workspaceId()` reads the key's `scope`, so it gives the Default Workspace's real ID too, and `null` for a key that works across workspaces.
+`workspaceId()` reads the key's `scope`, so it gives the Default Workspace's real ID too, and `null` for a key that works across workspaces. The list leaves out Admin API keys, the one this check runs on included, and an Admin API key may not ask for them, so note that key's own expiry somewhere else.
 
 ## Rate limits
 

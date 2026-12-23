@@ -79,7 +79,7 @@ Anthropic::fake([
 // Run your code...
 
 Anthropic::assertSent(Messages::class, function (string $method, array $parameters) {
-    return $parameters['model'] === 'claude-sonnet-5-5';
+    return $parameters['model'] === 'claude-sonnet-5-6';
 });
 ```
 
@@ -131,7 +131,7 @@ Use the `Anthropic` Facade anywhere in your app:
 use Anthropic\Laravel\Facades\Anthropic;
 
 $response = Anthropic::messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'messages' => [
         ['role' => 'user', 'content' => 'Hello!'],
@@ -147,7 +147,7 @@ Stream the reply straight to the browser, for `useEventStream` from `@laravel/st
 
 ```php
 Route::get('/chat', fn () => Anthropic::messages()->createStreamed([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'messages' => [
         ['role' => 'user', 'content' => 'Tell me a short story.'],
@@ -163,7 +163,7 @@ Give Claude tools to call, execute them in your code, send results back:
 
 ```php
 $response = Anthropic::messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'tools' => [
         [
@@ -195,7 +195,7 @@ Let Claude reason through complex problems before answering:
 
 ```php
 $response = Anthropic::messages()->create([
-    'model' => 'claude-opus-5-5',
+    'model' => 'claude-opus-5-6',
     'max_tokens' => 16000,
     'thinking' => ['type' => 'adaptive', 'display' => 'summarized'],
     'messages' => [

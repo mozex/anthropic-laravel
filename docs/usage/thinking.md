@@ -13,7 +13,7 @@ The default on every Claude 5 model, and opt-in on Opus 4.8, Opus 4.7, Opus 4.6 
 use Anthropic\Laravel\Facades\Anthropic;
 
 $response = Anthropic::messages()->create([
-    'model' => 'claude-opus-5-5',
+    'model' => 'claude-opus-5-6',
     'max_tokens' => 16000,
     'thinking' => [
         'type' => 'adaptive',
@@ -48,7 +48,7 @@ Control how much Claude thinks with `output_config.effort`:
 
 ```php
 $response = Anthropic::messages()->create([
-    'model' => 'claude-opus-5-5',
+    'model' => 'claude-opus-5-6',
     'max_tokens' => 16000,
     'thinking' => ['type' => 'adaptive'],
     'output_config' => [
@@ -66,11 +66,11 @@ $response = Anthropic::messages()->create([
 | `medium` | Moderate thinking. May skip for simple queries. |
 | `low` | Minimal thinking. Skips for trivial queries. |
 
-The default level differs per model (`high` on Sonnet 5.5, `medium` on Opus 5.5), and not every model takes every level.
+The default level differs per model (`medium` on Opus 5.6 and Sonnet 5.6, `high` on Fable 5.2 and Sonnet 5.5), and not every model takes every level.
 
 ## Turning thinking off and budget-based thinking
 
-Fable 5.1, Fable 5, Mythos and Opus 5.5 can't turn thinking off. Sonnet 5.5 takes `'thinking' => ['type' => 'between_tools']` in place of `disabled`, at effort `high` or below.
+The Fable and Mythos models, Opus 5.6, Opus 5.5 and Sonnet 5.6 can't turn thinking off. Sonnet 5.5 takes `'thinking' => ['type' => 'between_tools']` in place of `disabled`, at effort `high` or below.
 
 Opus 4.5, Sonnet 4.5 and Haiku 4.5 use a fixed token budget instead of adaptive thinking. The budget is deprecated on Opus 4.6 and Sonnet 4.6, and Claude 4.7 and later models return a 400 for it:
 
@@ -102,7 +102,7 @@ class AnalyzeJob implements ShouldQueue
     public function handle(): void
     {
         $response = Anthropic::messages()->create([
-            'model' => 'claude-opus-5-5',
+            'model' => 'claude-opus-5-6',
             'max_tokens' => 16000,
             'thinking' => ['type' => 'adaptive'],
             'output_config' => ['effort' => 'max'],
@@ -123,11 +123,11 @@ The job's `$timeout` sits above the request timeout, and the queue connection's 
 
 ## Multi-turn with thinking
 
-Pass the full content array (thinking blocks included) back in follow-up requests so Claude can verify its previous reasoning:
+Pass the full content array (thinking blocks included) back in follow-up requests so Claude can verify its previous reasoning. Keep `system`, `tools` and the earlier messages as they were: Opus 5.6, Sonnet 5.6 and Fable 5.2 answer a 400 when something before a thinking block changed.
 
 ```php
 $followUp = Anthropic::messages()->create([
-    'model' => 'claude-opus-5-5',
+    'model' => 'claude-opus-5-6',
     'max_tokens' => 16000,
     'thinking' => ['type' => 'adaptive'],
     'messages' => [

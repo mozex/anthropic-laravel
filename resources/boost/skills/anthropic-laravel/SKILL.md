@@ -150,7 +150,7 @@ Long-running turns can return `stop_reason: 'pause_turn'` instead of `'end_turn'
 ```php
 do {
     $response = Anthropic::messages()->create([
-        'model' => 'claude-sonnet-5-5',
+        'model' => 'claude-sonnet-5-6',
         'max_tokens' => 8192,
         'messages' => $messages,
     ]);
@@ -183,7 +183,7 @@ if ($response->stop_reason === 'refusal') {
 
 When streaming, the refusal arrives on the `message_delta` event, possibly after text has already streamed: check `$event->delta->stop_reason === 'refusal'`, read `$event->delta->stop_details?->category`, and discard the partial text (clear it in the UI too).
 
-On Claude Fable 5 and Opus 5 you can pass `'fallbacks' => 'default'` with the `server-side-fallback-2026-07-01` beta so the API retries a refused request on another model. Check `usage->iterations` for a `fallback_message` entry to see which model actually served the turn; see the docs Messages page for the full flow. `ANTHROPIC_FALLBACK_MODELS` does it client-side instead, streams included: a refused stream goes on with the fallback's events behind a `fallback` block (usually carrying on from the refused partial), under one `message_start`.
+On every Claude 5 model except Sonnet 5 and Haiku 5.5 you can pass `'fallbacks' => 'default'` with the `server-side-fallback-2026-07-01` beta so the API retries a refused request on another model. Check `usage->iterations` for a `fallback_message` entry to see which model actually served the turn; see the docs Messages page for the full flow. `ANTHROPIC_FALLBACK_MODELS` does it client-side instead, streams included: a refused stream goes on with the fallback's events behind a `fallback` block (usually carrying on from the refused partial), under one `message_start`.
 
 ### 5. Mid-stream errors arrive after HTTP 200
 
@@ -203,7 +203,7 @@ try {
 
 ```php
 $response = Anthropic::messages()->create([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'messages' => [
         ['role' => 'user', 'content' => 'Hello, world'],
@@ -259,7 +259,7 @@ Pass an opaque identifier (UUID, hash) via `metadata.user_id`. It surfaces in th
 
 ### Long requests belong in queues
 
-Put `new \Anthropic\Laravel\Queue\ThrottlesAnthropic('claude-sonnet-5-5')` in a Claude job's `middleware()`: it fails the job on the monthly spend cap (a 429 with `enforced_spend_limit_reached`, dispatching `SpendCapReached`) and on 400/401/402/403/404/413/422, and releases it on other 429s, 529, 408, 409, 5xx and connection errors for `retry-after` (else the rate-limit reset, else a doubling backoff), holding back every job of the same key meanwhile. One key per rate-limit class; `->budget(20000)` waits for the reset while the last answer left fewer tokens; `->concurrency(5)` caps parallel calls (`Cache::funnel`). Turn the client's retries off in the job (`Anthropic::withOptions(['max_retries' => 0])`), bound it by `retryUntil()` (each release is an attempt) and set `$maxExceptions` (with `retryUntil()`, `--tries` no longer stops a job that throws). On the sync queue or run directly, the error goes to the caller.
+Put `new \Anthropic\Laravel\Queue\ThrottlesAnthropic('claude-sonnet-5-6')` in a Claude job's `middleware()`: it fails the job on the monthly spend cap (a 429 with `enforced_spend_limit_reached`, dispatching `SpendCapReached`) and on 400/401/402/403/404/413/422, and releases it on other 429s, 529, 408, 409, 5xx and connection errors for `retry-after` (else the rate-limit reset, else a doubling backoff), holding back every job of the same key meanwhile. One key per rate-limit class; `->budget(20000)` waits for the reset while the last answer left fewer tokens; `->concurrency(5)` caps parallel calls (`Cache::funnel`). Turn the client's retries off in the job (`Anthropic::withOptions(['max_retries' => 0])`), bound it by `retryUntil()` (each release is an attempt) and set `$maxExceptions` (with `retryUntil()`, `--tries` no longer stops a job that throws). On the sync queue or run directly, the error goes to the caller.
 
 Anything with extended thinking, code execution, or large context pushes past typical HTTP timeouts. Dispatch to a queue and raise both `ANTHROPIC_REQUEST_TIMEOUT` and the job's `$timeout`, then make sure the queue connection's `retry_after` in `config/queue.php` is larger than the job's `$timeout`. With a smaller `retry_after`, the worker releases the job to another process while the first is still waiting on Claude: the job runs twice and the call is paid twice. With `ANTHROPIC_MAX_RETRIES` on, count every attempt: up to `max_retries + 1` request timeouts plus the waits between them. Each fallback model gets a whole timeout too. `php artisan anthropic:doctor` checks the default queue connection's `retry_after` against `request_timeout × (max_retries + 1) × (1 + fallback models)` plus the backoff, exits non-zero when it's too short, and warns about a Horizon supervisor `timeout` below it (a job's `$timeout` wins over it). A streamed call's `request_timeout` is only the longest gap between chunks, so size a streaming job's `$timeout` and `retry_after` for the whole answer.
 
@@ -271,7 +271,7 @@ On-demand compaction (beta `compact-2026-09-04`, `'compaction' => ['type' => 'su
 
 - **Mid-conversation tool changes** (beta `mid-conversation-tool-changes-2026-07-01`, or `inline-tools-2026-09-15` on the Claude API for inline definitions): a `role: system` message whose content is `tool_addition` or `tool_removal` blocks (`['type' => 'tool_removal', 'tool' => ['type' => 'tool_reference', 'name' => 'get_weather']]`) adds or removes tools without editing `tools`, which would break the prompt cache.
 - **Cache diagnostics** (GA, no header): send `'diagnostics' => ['previous_message_id' => null]` on the first turn and the previous response's `id` after that; `$response->diagnostics?->cache_miss_reason?->type` says why the cache missed (`system_changed`, `tools_changed` ...).
-- **Fast mode**: `'speed' => 'fast'` on Opus 5.5 (GA, no header); `$response->usage->speed` reports what served it, `$meta->fastInputTokenLimit` its own rate limit. Not available with batches.
+- **Fast mode**: `'speed' => 'fast'` on Fable 5.2 and Opus 5.5 (GA, no header; Opus 5.6 on Google Cloud only); `$response->usage->speed` reports what served it, `$meta->fastInputTokenLimit` its own rate limit. Not available with batches.
 - **Dropped thinking on replay** (beta `thinking-binding-controls-2026-08-01`): `'thinking' => ['type' => 'adaptive', 'block_binding' => ['prefix_mismatch_behavior' => 'drop_block']]` drops replayed thinking blocks that no longer match (another model, an edited history) instead of failing; `$response->input_transformations` lists them (`thinking_dropped` with a `path` and `reason`).
 
 ## Message threads
@@ -325,7 +325,7 @@ From a queued job, `$message = $stream->broadcastTo(new PrivateChannel("chat.{$i
 
 ## Tool use
 
-Define tools with JSON Schema `input_schema`. Write clear descriptions: Claude uses them to pick the right tool and the right arguments. Add `'strict' => true` to guarantee schema-conformant output.
+Define tools with JSON Schema `input_schema`. Write clear descriptions: Claude uses them to pick the right tool and the right arguments. Add `'strict' => true` to hold a call to the schema, and run tools only when `stop_reason` is `tool_use`.
 
 ```php
 'tools' => [[
@@ -354,7 +354,7 @@ $response->stop_reason; // 'tool_use'
 
 Send results back as a new `user` turn containing `tool_result` blocks. `tool_use_id` must match the `id` from the call. Set `'is_error' => true` on failures.
 
-`tool_choice` variants: `['type' => 'auto']` (default), `['type' => 'any']`, `['type' => 'tool', 'name' => '...']`, `['type' => 'none']`. Opus 5.5, Sonnet 5.5, Fable 5.1 and Mythos 5.1 return a 400 for `any` and `tool`, and so does budget-based thinking; use `auto` with `'strict' => true` there.
+`tool_choice` variants: `['type' => 'auto']` (default), `['type' => 'any']`, `['type' => 'tool', 'name' => '...']`, `['type' => 'none']`. Every Fable, Mythos, Opus and Sonnet model from Claude 5.1 on returns a 400 for `any` and `tool`, and so does budget-based thinking; use `auto` with `'strict' => true` there.
 
 A tool call with no parameters has `input` as an `ArrayObject` in `toArray()`, which encodes as `{}`; the API rejects a replayed `"input": []`. So send `$response->toArray()['content']` back as is.
 
@@ -385,13 +385,13 @@ foreach ($response->content as $block) {
 
 ```php
 $contact = Anthropic::messages()->structured([
-    'model' => 'claude-sonnet-5-5',
+    'model' => 'claude-sonnet-5-6',
     'max_tokens' => 1024,
     'messages' => [['role' => 'user', 'content' => $prompt]],
 ], Contact::class);
 ```
 
-The schema can be a class (built from its constructor: nullable or defaulted parameters are optional, a backed enum is an `enum`, an `array` needs `#[ListOf(...)]` or a `@param list<...>`), an `Illuminate\JsonSchema` type, a laravel/ai-style array of property types, a validation-rules array (also checked by Laravel's validator, so `exists` and other rules no schema can say still apply; returns `validated()`), or a raw JSON schema array (sent as it is). A reply that fails the check is retried once with what's wrong (a second billed call; `retries: 0` turns it off). A failed reply that also calls a tool isn't retried. A refusal, a `max_tokens` cut-off, no JSON or a second failure throws `Anthropic\Exceptions\StructuredOutputException` (`reason`, `errors`).
+The schema can be a class (built from its constructor: nullable or defaulted parameters are optional, a backed enum is an `enum`, an `array` needs `#[ListOf(...)]` or a `@param list<...>`), an `Illuminate\JsonSchema` type, a laravel/ai-style array of property types, a validation-rules array (also checked by Laravel's validator, so `exists` and other rules no schema can say still apply; returns `validated()`), or a raw JSON schema array (sent as it is). A reply that fails the check is retried once with what's wrong (a second billed call; `retries: 0` turns it off). A failed reply that also calls a tool isn't retried. Output that never matched the schema (`stop_reason` `schema_enforcement_failed`, on models later than Claude 5.5) gets the same request sent again, out of the same retries; anywhere else, discard that reply, run none of its calls and send the request again. A refusal, a `max_tokens` cut-off, no JSON or a second failure throws `Anthropic\Exceptions\StructuredOutputException` (`reason`, `errors`).
 
 For a request built by hand: `'output_config' => ['format' => Anthropic\Laravel\Schema\Schema::format(Contact::class)]`, then `$response->parse(Contact::class)`. Never pass a class name as `output_config.format` itself: parameters go to the API as they are.
 
@@ -402,7 +402,7 @@ Two modes:
 - **Adaptive**: `'thinking' => ['type' => 'adaptive']`, the default on every Claude 5 model and opt-in on Opus 4.8, 4.7, 4.6 and Sonnet 4.6. Use `'output_config' => ['effort' => 'low'|'medium'|'high'|'xhigh'|'max']` to guide depth; `$model->capabilities?->effort` says which levels a model takes.
 - **Budget-based**: `'thinking' => ['type' => 'enabled', 'budget_tokens' => 10000]`, for Opus 4.5, Sonnet 4.5 and Haiku 4.5. Deprecated on Opus 4.6 and Sonnet 4.6; Claude 4.7 and later return a 400.
 
-Turning thinking off: Fable 5.1, Fable 5, Mythos and Opus 5.5 reject `'type' => 'disabled'`; Sonnet 5.5 takes `'type' => 'between_tools'` instead (effort `high` or below).
+Turning thinking off: the Fable and Mythos models, Opus 5.6, Opus 5.5 and Sonnet 5.6 reject `'type' => 'disabled'`; Sonnet 5.5 takes `'type' => 'between_tools'` instead (effort `high` or below).
 
 Response content may include `thinking` (with `signature`), `redacted_thinking` (opaque `data`), and `text` blocks. `display` defaults to `'omitted'` on Claude 5 models, Opus 4.8 and Opus 4.7: the `thinking` field is empty but `signature` is still present. Pass `'display' => 'summarized'` to get the reasoning text.
 
@@ -428,7 +428,7 @@ Usage counts: `$response->usage->serverToolUse?->webSearchRequests` / `webFetchR
 
 **MCP connector** (beta, `mcp-client-2025-11-20`): `'mcp_servers' => [['type' => 'url', 'url' => 'https://...', 'name' => 'crm', 'authorization_token' => $token]]` plus `['type' => 'mcp_toolset', 'mcp_server_name' => 'crm']` in `tools`. Results come back as `mcp_tool_use` (`server_name`) and `mcp_tool_result` (`is_error`) blocks; your code doesn't run them. Under `mcp-client-2026-09-15` a response can start with an `mcp_tool_listing` block, so don't assume `content[0]` is text. For the app's own laravel/mcp server, `$server = Anthropic::mcpServer('/mcp/orders', token: $sanctumToken)` (the path given to `Mcp::web()`, put on `APP_URL`, never the request's host; it throws unless that's https; pass `name:` with a full URL) gives `$server->toArray()` for `mcp_servers`, `$server->toolset()` for `tools` and `McpServer::BETA` (`Anthropic\Tools\Mcp\McpServer`) for `betas`; keep the token short-lived and ability-scoped. To run an MCP server's tools from the app instead, `Anthropic::mcpTools('github')` (a laravel/mcp client or its registered or configured name) gives runner tools, each call made through the client and firing `ToolCalled`, a client failure answering Claude without the server's URL; it lists the tools, so it connects; a tool name with a dot is left out with a log warning (the client's `exceptTools()` leaves it out quietly); `Anthropic::fake()` doesn't reach the MCP client, so tests register their own with `Mcp::registerClient()` or use `Http::fake()`.
 
-**Advisor tool** (beta, `advisor-tool-2026-03-01`): `['type' => 'advisor_20260301', 'name' => 'advisor', 'model' => 'claude-opus-5-5']`. Its `advisor_tool_result` blocks (usually encrypted) go back unchanged on later turns, with the beta header.
+**Advisor tool** (beta, `advisor-tool-2026-03-01`): `['type' => 'advisor_20260301', 'name' => 'advisor', 'model' => 'claude-opus-5-6']`. Its `advisor_tool_result` blocks (usually encrypted) go back unchanged on later turns, with the beta header.
 
 **Programmatic tool calling**: mark custom tools with `'allowed_callers' => ['code_execution_20260120']`; see pitfall #2 for answering those calls.
 
@@ -453,7 +453,7 @@ $parameters = Anthropic::messages()->trimToFit($parameters, 150000); // drops th
 Anthropic::messages()->fits($parameters, 150000);                    // true or false
 ```
 
-Both take `create()`'s parameters as they are (only what `count_tokens` takes is sent) and count input tokens only. `trimToFit()` cuts only before a user turn without a `tool_result`, keeps the system prompt and tools, and throws `Anthropic\Exceptions\InvalidArgumentException` (not SPL's) when even the last turn is over. A thinking conversation needs `thinking.block_binding.prefix_mismatch_behavior: 'drop_block'` (beta `thinking-binding-controls-2026-08-01`) or Claude 5.1 rejects the kept thinking. Validation: `['bail', ..., new \Anthropic\Laravel\Rules\FitsInTokens(4000, 'claude-sonnet-5-5')]` (`->withSystem()`, `->onConnection()`; too large to count fails, another API error throws). CLI: `php artisan anthropic:count-tokens "text" --model=... [--file=] [--system=]`.
+Both take `create()`'s parameters as they are (only what `count_tokens` takes is sent) and count input tokens only. `trimToFit()` cuts only before a user turn without a `tool_result`, keeps the system prompt and tools, and throws `Anthropic\Exceptions\InvalidArgumentException` (not SPL's) when even the last turn is over. A thinking conversation needs `thinking.block_binding.prefix_mismatch_behavior: 'drop_block'` (beta `thinking-binding-controls-2026-08-01`) or models from Claude 5.1 on can reject the kept thinking (Opus 5.6 and Sonnet 5.6 always do). Validation: `['bail', ..., new \Anthropic\Laravel\Rules\FitsInTokens(4000, 'claude-sonnet-5-6')]` (`->withSystem()`, `->onConnection()`; too large to count fails, another API error throws). CLI: `php artisan anthropic:count-tokens "text" --model=... [--file=] [--system=]`.
 
 ## Models
 
@@ -461,7 +461,7 @@ Both take `create()`'s parameters as they are (only what `count_tokens` takes is
 $response = Anthropic::models()->list();
 
 foreach ($response->data as $model) {
-    $model->id;              // 'claude-sonnet-5-5'
+    $model->id;              // 'claude-sonnet-5-6'
     $model->displayName;
     $model->maxInputTokens;  // context window
     $model->maxTokens;       // max output
@@ -547,7 +547,7 @@ Referencing a `file_id` in a Messages call needs no beta:
 
 ```php
 Anthropic::messages()->create([
-    'model' => 'claude-opus-5-5',
+    'model' => 'claude-opus-5-6',
     'max_tokens' => 1024,
     'messages' => [[
         'role' => 'user',
@@ -725,7 +725,7 @@ Anthropic::fake([
 // run code...
 
 Anthropic::assertSent(Messages::class, function (string $method, array $parameters): bool {
-    return $method === 'create' && $parameters['model'] === 'claude-sonnet-5-5';
+    return $method === 'create' && $parameters['model'] === 'claude-sonnet-5-6';
 });
 ```
 
