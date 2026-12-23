@@ -617,6 +617,8 @@ TransporterException    (network, DNS, connection)
 └── ConnectionException
     └── TimeoutException (your HTTP client gave up; a 504 from the API is ApiTimeoutException)
 UnserializableResponse  (a 2xx response that wasn't valid JSON)
+OAuthException          (OAuth credentials and Google Cloud: a refused token; `$statusCode` 0 for no answer)
+UnsafeFileException     (a profile's file others can change or read)
 ApiKeyIsMissing         (Laravel wrapper; config-time)
 ```
 

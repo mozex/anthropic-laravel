@@ -79,7 +79,10 @@ class VerifyWebhookSignature
     private static function logRefusal(string $refusal): void
     {
         try {
-            if (Cache::add('anthropic:webhook-refused:'.md5($refusal), true, 60)) {
+            $key = 'anthropic:webhook-refused:'.md5($refusal);
+
+            // a store that keeps nothing says so by adding nothing: logged each time rather than never
+            if (Cache::add($key, true, 60) || ! Cache::has($key)) {
                 Log::warning("An Anthropic webhook delivery was refused: {$refusal} If Anthropic sent it, check anthropic.webhooks.signing_key and this server's clock: an endpoint that keeps refusing is disabled.");
             }
         } catch (Throwable) {

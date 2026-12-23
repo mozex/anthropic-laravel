@@ -223,6 +223,8 @@ TransporterException (HTTP client/network errors)
 └── ConnectionException
     └── TimeoutException
 UnserializableResponse (a 2xx response that isn't valid JSON)
+OAuthException (a refused token: OAuth credentials and Google Cloud only)
+UnsafeFileException (a profile's file others on the server can change or read)
 ApiKeyIsMissing (config-time error)
 ```
 

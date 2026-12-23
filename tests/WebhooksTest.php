@@ -122,6 +122,17 @@ test('a refused delivery is logged with its reason, once a minute for each, and 
     Log::shouldHaveReceived('warning')->times(3);
 });
 
+test('a cache store that keeps nothing logs each refusal rather than none', function () {
+    config(['cache.stores.nothing' => ['driver' => 'null'], 'cache.default' => 'nothing']);
+    Log::spy();
+
+    foreach (range(1, 2) as $delivery) {
+        $this->call('POST', 'anthropic/webhooks', [], [], [], ['CONTENT_TYPE' => 'application/json'], '{}')->assertStatus(400);
+    }
+
+    Log::shouldHaveReceived('warning')->twice();
+});
+
 test('a cache or a log that fails leaves the answer a 400', function (Closure $break) {
     $break();
 

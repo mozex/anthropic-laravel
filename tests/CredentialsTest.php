@@ -470,7 +470,7 @@ test('a process without a token waits longer than 5 seconds only while an exchan
 
     expect($token->token())->toBe('sk-ant-oat01-1')
         ->and($started->diffInSeconds(now()))->toBeGreaterThan($least)->toBeLessThanOrEqual($most);
-})->with(['an exchange' => [true, 20, 25], 'a lock alone' => [false, 4, 5]]);
+})->with(['an exchange' => [true, 24, 26], 'a lock alone' => [false, 4, 6]]);
 
 test('a slow exchange is seen by the processes waiting for it, and its token taken', function () {
     Sleep::fake(syncWithCarbon: true);
@@ -505,6 +505,90 @@ test('a slow exchange is seen by the processes waiting for it, and its token tak
         // an exchange marks itself as it runs, and takes the mark away
         ->and($theirs->marked)->toBeTrue()
         ->and(Cache::store('array')->has('anthropic:token:test:exchanging'))->toBeFalse();
+});
+
+/**
+ * Holds the exchange's lock and mark as another process does, and runs the callback once the seconds given have passed.
+ */
+function anotherExchange(float $seconds, Closure $then): void
+{
+    $started = now();
+    $held = Cache::store('array')->lock('anthropic:token:test:refresh', 60);
+    $held->get();
+    Cache::store('array')->put('anthropic:token:test:exchanging', $held->owner(), 60);
+
+    Sleep::whenFakingSleep(function () use (&$held, $started, $seconds, $then): void {
+        if ($held !== null && $started->diffInSeconds(now()) >= $seconds) {
+            [$lock, $held] = [$held, null];
+            $then(function () use ($lock): void {
+                Cache::store('array')->forget('anthropic:token:test:exchanging');
+                $lock->release();
+            });
+        }
+    });
+}
+
+test('the processes that waited for an exchange share its failure, and the next one asks again', function (int $status) {
+    Sleep::fake(syncWithCarbon: true);
+    $failing = new class($status) implements TokenProviderContract
+    {
+        public function __construct(private readonly int $status) {}
+
+        public function fetchToken(): AccessToken
+        {
+            throw new OAuthException($this->status, 'Token exchange failed');
+        }
+    };
+    anotherExchange(7, function (Closure $release) use ($failing): void {
+        $release();
+        rescue(fn () => storedTokens($failing)->fetchToken(), report: false);
+    });
+    $ours = countingTokens();
+
+    expect(fn () => storedTokens($ours)->fetchToken())->toThrow(fn (OAuthException $exception) => expect($exception->statusCode)->toBe($status)->and($exception->getMessage())->toContain("another process's, failed with status {$status}"))
+        ->and($ours->calls)->toBe(0)
+        // one that needn't wait tries for itself
+        ->and(storedTokens($ours)->fetchToken()->token())->toBe('sk-ant-oat01-1');
+})->with(['no answer' => 0, 'refused' => 401, 'to try later' => 503]);
+
+test('a token stored while a process waits ends its wait, whoever holds the lock', function () {
+    Sleep::fake(syncWithCarbon: true);
+    $started = now();
+    anotherExchange(3, function (): void {
+        Cache::store('array')->put('anthropic:token:test', app('encrypter')->encrypt(['token' => 'sk-ant-oat01-theirs', 'expires_at' => time() + 600, 'fetched_at' => time()]), 570);
+    });
+    $ours = countingTokens();
+
+    expect(storedTokens($ours)->fetchToken()->token())->toBe('sk-ant-oat01-theirs')
+        ->and($ours->calls)->toBe(0)
+        ->and($started->diffInSeconds(now()))->toBeLessThan(5);
+});
+
+test('an exchange shows itself for as long as it can take, and leaves another one\'s mark alone', function () {
+    $exchanges = [];
+    bindExchange($exchanges);
+    config(['anthropic.request_timeout' => 5]);
+    $shown = [];
+    Event::listen(KeyWritten::class, function (KeyWritten $event) use (&$shown): void {
+        str_ends_with($event->key, ':exchanging') && $shown[] = $event->seconds;
+    });
+    Http::fake(['*' => Http::response(CreateResponse::fake()->toArray())]);
+    Anthropic::messages()->create(credentialsCall());
+
+    // one that outlasted its lock, the next process exchanging by then
+    $late = new class implements TokenProviderContract
+    {
+        public function fetchToken(): AccessToken
+        {
+            Cache::store('array')->put('anthropic:token:test:exchanging', 'the next process', 30);
+
+            return new AccessToken('sk-ant-oat01-late', time() + 600);
+        }
+    };
+    storedTokens($late)->fetchToken();
+
+    expect($shown[0])->toBe(6)
+        ->and(Cache::store('array')->get('anthropic:token:test:exchanging'))->toBe('the next process');
 });
 
 test('an exchange refused beside another process\'s gives that one\'s token', function () {
@@ -568,8 +652,8 @@ test('after a refused exchange, no process asks again in that token\'s place for
         ->and($provider->calls)->toBe($calls + 2);
 })->with([
     'refused' => [401, 2],
-    // the first call, the two processes and the next one
-    'to try later' => [503, 4],
+    // the first call, one for the two that ran at once, and the next one
+    'to try later' => [503, 3],
 ]);
 
 test('the token is stored encrypted, and not past the last 30 seconds of its life', function () {

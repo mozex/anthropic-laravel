@@ -215,7 +215,7 @@ class ClientBuilder
         // beside a profile, whose token never takes it
         $key = 'anthropic:token:'.hash('sha256', (string) json_encode([$profile, self::nonBlankString($config['profile_directory'] ?? null), $federation === null ? null : [...$federation, 'identity_token' => hash('sha256', (string) $federation['identity_token'])], $profile === null ? $workspace : null]));
 
-        return Credentials::token(new CachedTokens($provider, $app->make(CacheFactory::class)->store(self::nonBlankString($config['token_store'] ?? null)), fn (): Encrypter => $app->make(Encrypter::class), $key), $credentials->headers(), $credentials->baseUrl());
+        return Credentials::token(new CachedTokens($provider, $app->make(CacheFactory::class)->store(self::nonBlankString($config['token_store'] ?? null)), fn (): Encrypter => $app->make(Encrypter::class), $key, (int) ceil(self::exchangeTimeout($config)) + 1), $credentials->headers(), $credentials->baseUrl());
     }
 
     /**
@@ -232,8 +232,7 @@ class ClientBuilder
             return $client instanceof ClientInterface ? $client : throw new InvalidArgumentException('The ['.self::EXCHANGE_HTTP_CLIENT.'] binding is the PSR-18 client the token exchanges go through: bind a Psr\\Http\\Client\\ClientInterface.');
         }
 
-        $timeout = self::requestTimeout($config);
-        $options = ['timeout' => $timeout > 0 ? min($timeout, self::EXCHANGE_TIMEOUT) : self::EXCHANGE_TIMEOUT];
+        $options = ['timeout' => self::exchangeTimeout($config)];
         $connectTimeout = $config['connect_timeout'] ?? null;
 
         if (is_numeric($connectTimeout) && (float) $connectTimeout > 0) {
@@ -241,6 +240,18 @@ class ClientBuilder
         }
 
         return new GuzzleClient($options);
+    }
+
+    /**
+     * The longest an exchange takes: the request timeout, at most 20 seconds.
+     *
+     * @param  array<array-key, mixed>  $config
+     */
+    private static function exchangeTimeout(#[SensitiveParameter] array $config): float
+    {
+        $timeout = self::requestTimeout($config);
+
+        return $timeout > 0 ? min($timeout, self::EXCHANGE_TIMEOUT) : self::EXCHANGE_TIMEOUT;
     }
 
     /**
