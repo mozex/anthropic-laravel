@@ -173,7 +173,7 @@ class DispatchesEvents
         if ($status >= 400) {
             // A gateway may give its error as text, and a cloud platform's own layer a top-level message.
             $error = $body['error'] ?? null;
-            $error = is_array($error) ? $error : ['message' => $error ?? $body['message'] ?? $body['Message'] ?? null];
+            $error = is_array($error) ? $error : ['message' => is_string($error) ? $error : ($body['message'] ?? $body['Message'] ?? null)];
             $message = $error['message'] ?? null;
 
             if (isset($listening[RequestFailed::class])) {
