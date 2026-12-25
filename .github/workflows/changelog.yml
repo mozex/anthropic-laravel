@@ -11,4 +11,4 @@ jobs:
     name: Changelog
     permissions:
       contents: write
-    uses: mozex/reusable-workflows/.github/workflows/changelog.yml@8640f9bcdc457955dec9685bbed8211d97693b26 # main
+    uses: mozex/reusable-workflows/.github/workflows/changelog.yml@e79715aacf5e9710a703e74f9dba2289d7a5dc55 # main
